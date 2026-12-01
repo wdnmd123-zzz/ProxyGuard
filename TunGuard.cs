@@ -14633,6 +14633,7 @@ namespace TunGuard
         private bool _checked;
         private float _thumbProgress;
         private bool _hovered;
+        private bool _pressed;
         private bool _compact;
         private Color _onColor = Color.Empty;
         private Color _textColor = Color.Empty;
@@ -14640,6 +14641,7 @@ namespace TunGuard
         private readonly System.Windows.Forms.Timer _animTimer;
 
         public event EventHandler CheckedChanged;
+        public Func<bool, bool> ConfirmToggle { get; set; }
 
         public IosToggleSwitch()
         {
@@ -14772,6 +14774,7 @@ namespace TunGuard
             if (!Enabled)
             {
                 _hovered = false;
+                _pressed = false;
             }
             Invalidate();
         }
@@ -14790,6 +14793,7 @@ namespace TunGuard
         {
             base.OnMouseLeave(e);
             _hovered = false;
+            _pressed = false;
             Invalidate();
         }
 
@@ -14798,8 +14802,21 @@ namespace TunGuard
             base.OnMouseDown(e);
             if (Enabled && e.Button == MouseButtons.Left)
             {
+                _pressed = true;
                 Focus();
-                Checked = !Checked;
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_pressed)
+            {
+                _pressed = false;
+                if (Enabled && ClientRectangle.Contains(e.Location))
+                {
+                    TryUserToggle();
+                }
             }
         }
 
@@ -14810,8 +14827,24 @@ namespace TunGuard
             {
                 e.Handled = true;
                 e.SuppressKeyPress = true;
-                Checked = !Checked;
+                TryUserToggle();
             }
+        }
+
+        private void TryUserToggle()
+        {
+            bool next = !_checked;
+            Func<bool, bool> confirm = ConfirmToggle;
+            if (confirm != null)
+            {
+                _hovered = false;
+                Invalidate();
+                if (!confirm(next))
+                {
+                    return;
+                }
+            }
+            Checked = next;
         }
 
         protected override void OnGotFocus(EventArgs e)
@@ -18934,6 +18967,8 @@ namespace TunGuard
     {
         private const string AutoGroupLabel = "(自动跟踪默认出口组)";
         private const int MinTransferVisibleRows = 3;
+        private const string GlobalDnsGuardIntro =
+            "在 WFP 内核层全局阻断系统 dnscache 等所有进程经非 TUN 网卡（物理 Wi-Fi / 有线网卡）发出的 UDP/TCP 53 端口 DNS 查询（包含 IPv4 与 IPv6），仅自动放行 Loopback、当前 TUN 虚拟网卡与 Mihomo 内核自身的 53 端口查询；仅建议在 Clash TUN 已开启 DNS 劫持（dns-hijack）时启用。";
 
         private sealed class ProfileFilterItem
         {
@@ -19082,6 +19117,7 @@ namespace TunGuard
         private bool _suppressAppToggleEvents;
         private bool _suppressNodeToggleEvents;
         private bool _suppressThemeEvents;
+        private bool _dnsGuardConfirmed;
         private bool _updatingScrollLayout;
         private IosStatusTone _updateStatusTone = IosStatusTone.Neutral;
         private string _draftLogDirectory = string.Empty;
@@ -19121,6 +19157,7 @@ namespace TunGuard
             NodeGuardConfig.CopyNormalizedAppPathMap(cfg.CustomAppPaths, _draftCustomAppPaths);
             _draftLogDirectory = cfg.LogDirectory ?? string.Empty;
             _draftThemeMode = IosTheme.NormalizeThemeMode(cfg.ThemeMode);
+            _dnsGuardConfirmed = cfg.WfpEnabled && cfg.WfpBlockNonTunDns;
             for (int i = 0; i < cfg.AllowedNodes.Count; i++)
             {
                 AddSelectionInternal(cfg.AllowedNodes[i]);
@@ -19370,7 +19407,8 @@ namespace TunGuard
                 Enabled = cfg.WfpEnabled,
                 Margin = new Padding(0, 0, 0, 0)
             };
-            _toolTip.SetToolTip(_chkWfpBlockNonTunDns, "阻断系统 dnscache 等所有进程经非 TUN 网卡发出的 UDP/TCP 53 端口 DNS 查询（自动放行 Loopback、TUN 与 Mihomo 内核；仅在 Clash TUN 开启 DNS 劫持时建议启用）。");
+            _toolTip.SetToolTip(_chkWfpBlockNonTunDns, GlobalDnsGuardIntro);
+            _chkWfpBlockNonTunDns.ConfirmToggle = OnConfirmToggleGlobalDns;
             _chkWfpBlockNonTunDns.CheckedChanged += OnWfpOptionChanged;
 
             _wfpFlow.Controls.Add(_chkWfpEnabled);
@@ -20776,11 +20814,60 @@ namespace TunGuard
             }
         }
 
+        private bool OnConfirmToggleGlobalDns(bool nextChecked)
+        {
+            if (!nextChecked)
+            {
+                _dnsGuardConfirmed = false;
+                return true;
+            }
+            if (ConfirmEnableGlobalDnsGuard())
+            {
+                _dnsGuardConfirmed = true;
+                return true;
+            }
+            return false;
+        }
+
+        private bool ConfirmEnableGlobalDnsGuard()
+        {
+            string msg =
+                "即将开启「全局防 DNS 泄漏 (53 端口)」功能。\n\n" +
+                "【功能介绍】\n" +
+                GlobalDnsGuardIntro + "\n\n" +
+                "【开启前请注意】\n" +
+                "1. 关闭 TUN 模式或触发拦截时，全系统（含浏览器）将无法通过 53 端口解析任何域名，导致所有网页打不开（需关闭此开关、重新开启 TUN 或暂停/退出 TunGuard 才能恢复）。\n" +
+                "2. 物理网卡的 53 端口探测会被拦截，可能导致 Windows 任务栏网络图标显示「无 Internet」（小地球）。\n" +
+                "3. 仅保护已勾选的受控 AI 应用时通常无需开启此项，关闭此项不影响受控应用的 WFP 内核断网保护。\n\n" +
+                "是否确认开启「全局防 DNS 泄漏 (53 端口)」？";
+
+            DialogResult confirm = MessageBox.Show(
+                this,
+                msg,
+                "确认开启全局防 DNS 泄漏",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            return confirm == DialogResult.Yes;
+        }
+
         private void OnWfpOptionChanged(object sender, EventArgs e)
         {
             bool wfpOn = _chkWfpEnabled.Checked;
             _chkWfpKillOnBlock.Enabled = wfpOn;
             _chkWfpBlockNonTunDns.Enabled = wfpOn;
+            if (sender == _chkWfpEnabled && wfpOn && _chkWfpBlockNonTunDns.Checked && !_dnsGuardConfirmed)
+            {
+                if (ConfirmEnableGlobalDnsGuard())
+                {
+                    _dnsGuardConfirmed = true;
+                }
+                else
+                {
+                    _chkWfpBlockNonTunDns.Checked = false;
+                    return;
+                }
+            }
             UpdatePreview();
         }
 
