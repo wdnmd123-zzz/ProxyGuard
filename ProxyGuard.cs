@@ -18,18 +18,18 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("TunGuard")]
-[assembly: AssemblyDescription("Clash Verge TUN and Node Guard for Antigravity, ChatGPT and Claude Desktop")]
-[assembly: AssemblyProduct("TunGuard")]
+[assembly: AssemblyTitle("ProxyGuard")]
+[assembly: AssemblyDescription("Clash Node Guard and Antigravity Proxy Manager")]
+[assembly: AssemblyProduct("ProxyGuard")]
 [assembly: AssemblyVersion("1.3.0.0")]
 [assembly: AssemblyFileVersion("1.3.0.0")]
 
-namespace TunGuard
+namespace ProxyGuard
 {
     internal static class Program
     {
-        private const string MutexName = "Local\\ClashVergeTunGuard_SingleInstance_v1";
-        private const string PingEventName = "Local\\ClashVergeTunGuard_Ping_v1";
+        private const string MutexName = "Local\\ProxyGuard_SingleInstance_v1";
+        private const string PingEventName = "Local\\ProxyGuard_Ping_v1";
         internal static volatile string PendingRestartExePath;
 
         [STAThread]
@@ -58,6 +58,8 @@ namespace TunGuard
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+
+                NodeGuardConfigStore.EnsureMigratedFromLegacy();
 
                 try
                 {
@@ -154,17 +156,10 @@ namespace TunGuard
         }
     }
 
-    internal struct TunStatus
+    internal struct GuardStatus
     {
         public bool IsGuardSafe;
-        public bool IsTunActive;
-        public bool ConfigEnabled;
-        public bool AdapterUp;
-        public bool HasDefaultRoute;
-        public bool AutoRouteRequired;
-        public uint AdapterIndex;
-        public ulong AdapterLuid;
-        public string AdapterAlias;
+        public bool MonitoringEnabled;
         public string Reason;
 
         public bool NodeGuardEnabled;
@@ -179,7 +174,6 @@ namespace TunGuard
         public bool WfpActive;
         public bool WfpDegraded;
         public bool WfpBlockingNow;
-        public bool WfpDnsGuardActive;
         public int WfpExeTargetCount;
         public int WfpPackageTargetCount;
         public string WfpStatusText;
@@ -259,6 +253,8 @@ namespace TunGuard
         public bool PopupOnBlock { get; set; }
         public string LogDirectory { get; set; }
         public string ThemeMode { get; set; }
+        public string AntigravityClientDir { get; set; }
+        public bool AntigravityPatchGuardEnabled { get; set; }
         public Dictionary<string, List<string>> CustomAppPaths { get; set; }
         public Dictionary<string, List<string>> DiscoveredAppPaths { get; set; }
 
@@ -277,6 +273,8 @@ namespace TunGuard
             PopupOnBlock = true;
             LogDirectory = string.Empty;
             ThemeMode = IosTheme.ThemeModeSystem;
+            AntigravityClientDir = string.Empty;
+            AntigravityPatchGuardEnabled = true;
             CustomAppPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             DiscoveredAppPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         }
@@ -324,6 +322,8 @@ namespace TunGuard
             copy.PopupOnBlock = PopupOnBlock;
             copy.LogDirectory = LogDirectory != null ? LogDirectory.Trim() : string.Empty;
             copy.ThemeMode = IosTheme.NormalizeThemeMode(ThemeMode);
+            copy.AntigravityClientDir = AntigravityClientDir != null ? AntigravityClientDir.Trim() : string.Empty;
+            copy.AntigravityPatchGuardEnabled = AntigravityPatchGuardEnabled;
 
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (AllowedNodes != null)
@@ -441,12 +441,47 @@ namespace TunGuard
 
     internal static class NodeGuardConfigStore
     {
-        public const string ConfigFileName = "TunGuard.config.json";
+        public const string ConfigFileName = "ProxyGuard.config.json";
+        public const string LegacyConfigFileName = "TunGuard.config.json";
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
         public static string GetConfigPath()
         {
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ConfigFileName);
+        }
+
+        public static string GetLegacyConfigPath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, LegacyConfigFileName);
+        }
+
+        /// <summary>
+        /// One-time migration: when ProxyGuard.config.json is absent but the legacy
+        /// TunGuard.config.json exists, copy it over (keeping the old file intact).
+        /// </summary>
+        public static void EnsureMigratedFromLegacy()
+        {
+            try
+            {
+                string target = GetConfigPath();
+                string legacy = GetLegacyConfigPath();
+                if (File.Exists(target) || !File.Exists(legacy))
+                {
+                    return;
+                }
+                string text = ReadFileWithRetry(legacy);
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    return;
+                }
+                NodeGuardConfig parsed = Deserialize(text);
+                Save(target, parsed);
+                AppLogger.Info("CONFIG", "已从旧版 TunGuard.config.json 迁移配置到 ProxyGuard.config.json（旧文件已保留）");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CONFIG", "迁移旧版配置失败: " + ex.Message);
+            }
         }
 
         public static NodeGuardConfig LoadOrDefault(string path)
@@ -634,6 +669,14 @@ namespace TunGuard
             {
                 cfg.ThemeMode = val.ToString();
             }
+            if (TryGetIgnoreCase(obj, "antigravityClientDir", out val) && val != null)
+            {
+                cfg.AntigravityClientDir = val.ToString();
+            }
+            if (TryGetBoolIgnoreCase(obj, "antigravityPatchGuardEnabled", out parsedBool))
+            {
+                cfg.AntigravityPatchGuardEnabled = parsedBool;
+            }
 
             ReadAppPathMapFromObject(obj, "customAppPaths", cfg.CustomAppPaths);
             ReadAppPathMapFromObject(obj, "discoveredAppPaths", cfg.DiscoveredAppPaths);
@@ -729,7 +772,9 @@ namespace TunGuard
             sb.Append("  \"wfpBlockNonTunDns\": ").Append(cfg.WfpBlockNonTunDns ? "true" : "false").AppendLine(",");
             sb.Append("  \"popupOnBlock\": ").Append(cfg.PopupOnBlock ? "true" : "false").AppendLine(",");
             sb.Append("  \"logDirectory\": ").Append(EscapeJsonString(cfg.LogDirectory)).AppendLine(",");
-            sb.Append("  \"themeMode\": ").Append(EscapeJsonString(cfg.ThemeMode));
+            sb.Append("  \"themeMode\": ").Append(EscapeJsonString(cfg.ThemeMode)).AppendLine(",");
+            sb.Append("  \"antigravityClientDir\": ").Append(EscapeJsonString(cfg.AntigravityClientDir)).AppendLine(",");
+            sb.Append("  \"antigravityPatchGuardEnabled\": ").Append(cfg.AntigravityPatchGuardEnabled ? "true" : "false");
 
             bool hasCustom = cfg.CustomAppPaths != null && cfg.CustomAppPaths.Count > 0;
             bool hasDiscovered = cfg.DiscoveredAppPaths != null && cfg.DiscoveredAppPaths.Count > 0;
@@ -903,7 +948,7 @@ namespace TunGuard
     internal static class AppLogger
     {
         private const string DefaultSubDirName = "logs";
-        public const string LogFilePrefix = "TunGuard-";
+        public const string LogFilePrefix = "ProxyGuard-";
         public const string LogFileExtension = ".log";
         private const int MaxQueueSize = 4096;
         private const int MaxRecentEntries = 1000;
@@ -1017,7 +1062,7 @@ namespace TunGuard
                     _started = true;
                     _writerThread = new Thread(WriterLoop)
                     {
-                        Name = "TunGuardLogWriter",
+                        Name = "ProxyGuardLogWriter",
                         IsBackground = true,
                         Priority = ThreadPriority.BelowNormal
                     };
@@ -1153,7 +1198,7 @@ namespace TunGuard
                     Directory.CreateDirectory(target);
                 }
 
-                string probeFile = Path.Combine(target, ".tunguard_write_probe_" + Process.GetCurrentProcess().Id + "_" + Environment.TickCount + ".tmp");
+                string probeFile = Path.Combine(target, ".proxyguard_write_probe_" + Process.GetCurrentProcess().Id + "_" + Environment.TickCount + ".tmp");
                 using (FileStream fs = new FileStream(probeFile, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
                     fs.WriteByte(0x20);
@@ -1397,7 +1442,7 @@ namespace TunGuard
                     _started = true;
                     _writerThread = new Thread(WriterLoop)
                     {
-                        Name = "TunGuardLogWriter",
+                        Name = "ProxyGuardLogWriter",
                         IsBackground = true,
                         Priority = ThreadPriority.BelowNormal
                     };
@@ -5773,7 +5818,7 @@ namespace TunGuard
             return false;
         }
 
-        // Reusable buffers (used exclusively by the single TunMonitor evaluation thread)
+        // Reusable buffers (used exclusively by the single GuardMonitor evaluation thread)
         private readonly StringBuilder _pathBuf = new StringBuilder(2048);
         private readonly List<uint> _pathVerifyCandidates = new List<uint>(32);
         private uint[] _pidBuffer = new uint[1024];
@@ -8457,7 +8502,6 @@ namespace TunGuard
         public bool Active;
         public bool Degraded;
         public bool BlockingNow;
-        public bool DnsGuardActive;
         public int ExeTargetCount;
         public int PackageTargetCount;
         public int ActiveFilterCount;
@@ -8466,7 +8510,7 @@ namespace TunGuard
 
     internal sealed class WfpKillSwitch : IDisposable
     {
-        // Dedicated TunGuard WFP Provider & Sublayer GUIDs
+        // Dedicated ProxyGuard WFP Provider & Sublayer GUIDs
         private static readonly Guid ProviderKey = new Guid("8d4c5b2a-7e31-4f90-a6c2-19e84b73f501");
         private static readonly Guid SubLayerKey = new Guid("3a9f1d6c-52b8-4c17-9e44-7b0c2d81e602");
 
@@ -8487,13 +8531,10 @@ namespace TunGuard
         private const uint FWP_CONDITION_FLAG_IS_LOOPBACK = 0x00000001;
         private const uint ERROR_ACCESS_DENIED = 5;
         private const uint FWP_E_ALREADY_EXISTS = 0x80320009;
-        private const ushort DNS_PORT = 53;
 
-        // Rule priority weights inside TunGuard Sublayer (higher weight evaluated first)
+        // Rule priority weights inside ProxyGuard Sublayer (higher weight evaluated first)
         private const byte WEIGHT_BLOCK_LOCAL_PROXY = 14;
         private const byte WEIGHT_ALLOW_LOOPBACK = 12;
-        private const byte WEIGHT_ALLOW_MIHOMO_DNS = 11;
-        private const byte WEIGHT_ALLOW_TUN = 10;
         private const byte WEIGHT_BLOCK_ALL = 1;
 
         private enum FWP_MATCH_TYPE : uint
@@ -8698,11 +8739,9 @@ namespace TunGuard
         private string _initFailureReason = string.Empty;
 
         private List<ulong> _baseFilterIds = new List<ulong>();
-        private List<ulong> _tunPermitFilterIds = new List<ulong>();
         private List<ulong> _proxyBlockFilterIds = new List<ulong>();
 
         private string _lastBaseSig = string.Empty;
-        private string _lastTunSig = string.Empty;
         private string _lastProxyBlockSig = string.Empty;
 
         private WfpStateSnapshot _snapshot = new WfpStateSnapshot
@@ -8711,7 +8750,6 @@ namespace TunGuard
             Active = false,
             Degraded = false,
             BlockingNow = false,
-            DnsGuardActive = false,
             ExeTargetCount = 0,
             PackageTargetCount = 0,
             ActiveFilterCount = 0,
@@ -8790,8 +8828,8 @@ namespace TunGuard
 
                 _providerKeyPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Guid)));
                 Marshal.StructureToPtr(ProviderKey, _providerKeyPtr, false);
-                _displayNamePtr = Marshal.StringToHGlobalUni("TunGuard WFP Kill Switch");
-                _displayDescPtr = Marshal.StringToHGlobalUni("Kernel-level outbound tunnel enforcement for TunGuard");
+                _displayNamePtr = Marshal.StringToHGlobalUni("ProxyGuard WFP Kill Switch");
+                _displayDescPtr = Marshal.StringToHGlobalUni("Kernel-level outbound enforcement for ProxyGuard");
 
                 FWPM_SESSION0 session = new FWPM_SESSION0();
                 session.flags = FWPM_SESSION_FLAG_DYNAMIC;
@@ -8890,11 +8928,9 @@ namespace TunGuard
             bool monitoringEnabled,
             bool wfpEnabled,
             bool isGuardSafe,
-            ulong tunLuid,
+            bool nodeGuardEnabled,
             List<string> exePaths,
             List<string> packageFamilies,
-            bool blockNonTunDns,
-            List<string> mihomoPaths,
             List<ushort> blockedLoopbackPorts)
         {
             lock (_lock)
@@ -8916,7 +8952,6 @@ namespace TunGuard
                         Active = false,
                         Degraded = false,
                         BlockingNow = false,
-                        DnsGuardActive = false,
                         ExeTargetCount = 0,
                         PackageTargetCount = 0,
                         ActiveFilterCount = 0,
@@ -8939,7 +8974,6 @@ namespace TunGuard
                         Active = false,
                         Degraded = true,
                         BlockingNow = false,
-                        DnsGuardActive = false,
                         ExeTargetCount = 0,
                         PackageTargetCount = 0,
                         ActiveFilterCount = 0,
@@ -8957,7 +8991,6 @@ namespace TunGuard
                         Active = false,
                         Degraded = false,
                         BlockingNow = false,
-                        DnsGuardActive = false,
                         ExeTargetCount = 0,
                         PackageTargetCount = 0,
                         ActiveFilterCount = 0,
@@ -8968,11 +9001,11 @@ namespace TunGuard
 
                 List<string> safeExes = exePaths ?? new List<string>();
                 List<string> safePkgs = packageFamilies ?? new List<string>();
-                List<string> safeMihomo = mihomoPaths ?? new List<string>();
                 List<ushort> safeProxyPorts = blockedLoopbackPorts ?? new List<ushort>();
+                string targetDesc = BuildTargetCountDesc(safeExes.Count, safePkgs.Count);
 
-                bool hasAnyTargets = safeExes.Count > 0 || safePkgs.Count > 0 || blockNonTunDns;
-                if (!hasAnyTargets)
+                // Safe: nothing to enforce at the kernel level, clear any residual rules.
+                if (isGuardSafe || (safeExes.Count == 0 && safePkgs.Count == 0))
                 {
                     ClearAllFiltersLocked();
                     _snapshot = new WfpStateSnapshot
@@ -8980,91 +9013,38 @@ namespace TunGuard
                         Enabled = true,
                         Active = true,
                         Degraded = false,
-                        BlockingNow = !isGuardSafe,
-                        DnsGuardActive = false,
-                        ExeTargetCount = 0,
-                        PackageTargetCount = 0,
+                        BlockingNow = false,
+                        ExeTargetCount = safeExes.Count,
+                        PackageTargetCount = safePkgs.Count,
                         ActiveFilterCount = 0,
-                        StatusText = "待命中 (未发现受控目标)"
+                        StatusText = nodeGuardEnabled ? "待命中 (节点合规放行)" : "待命中 (未启用节点守护)"
                     };
                     return _snapshot;
                 }
 
-                bool shouldPermitTun = isGuardSafe && tunLuid != 0;
-                bool shouldBlockLocalProxy = !isGuardSafe && safeProxyPorts.Count > 0 && (safeExes.Count > 0 || safePkgs.Count > 0);
-
-                string baseSig = BuildSignature("B", safeExes, safePkgs, blockNonTunDns, safeMihomo, null, 0, false);
-                string tunSig = BuildSignature("T", safeExes, safePkgs, blockNonTunDns, null, null, tunLuid, shouldPermitTun);
-                string proxySig = BuildSignature("P", safeExes, safePkgs, false, null, safeProxyPorts, 0, shouldBlockLocalProxy);
-
-                bool needBase = !string.Equals(baseSig, _lastBaseSig, StringComparison.Ordinal);
-                bool needTun = !string.Equals(tunSig, _lastTunSig, StringComparison.Ordinal);
-                bool needProxy = !string.Equals(proxySig, _lastProxyBlockSig, StringComparison.Ordinal);
-
-                if (needBase || needTun || needProxy)
+                bool shouldBlockLocalProxy = safeProxyPorts.Count > 0;
+                string blockSig = BuildSignature("K", safeExes, safePkgs, shouldBlockLocalProxy, null, safeProxyPorts, 0, true);
+                if (!string.Equals(blockSig, _lastBaseSig, StringComparison.Ordinal))
                 {
                     List<ResolvedIdentity> targetIds = ResolveTargetIdentities(safeExes, safePkgs);
-                    List<ResolvedIdentity> mihomoIds = (needBase && blockNonTunDns)
-                        ? ResolveExeIdentities(safeMihomo)
-                        : null;
-
                     try
                     {
                         uint txnRc = FwpmTransactionBegin0(_engine, FWPM_TXN_WRITE);
                         if (txnRc == 0)
                         {
-                            bool ok = true;
-                            List<ulong> nextBase = _baseFilterIds;
-                            List<ulong> nextTun = _tunPermitFilterIds;
-                            List<ulong> nextProxy = _proxyBlockFilterIds;
-
-                            if (needBase)
+                            List<ulong> added = new List<ulong>();
+                            bool ok = InstallBlockedFiltersLocked(targetIds, safeProxyPorts, added);
+                            if (ok)
                             {
-                                List<ulong> addedBase = new List<ulong>();
-                                ok = InstallBaseFiltersLocked(targetIds, blockNonTunDns, mihomoIds, addedBase);
-                                if (ok)
-                                {
-                                    DeleteFilterIdsLocked(_baseFilterIds);
-                                    nextBase = addedBase;
-                                }
+                                // Delete the previous rules inside the same transaction so the
+                                // swap (new rules in, old rules out) commits atomically. A failure
+                                // in either half rolls the whole transaction back.
+                                DeleteFilterIdsLocked(_baseFilterIds);
                             }
-
-                            if (ok && needTun)
-                            {
-                                List<ulong> addedTun = new List<ulong>();
-                                if (shouldPermitTun)
-                                {
-                                    ok = InstallTunPermitFiltersLocked(targetIds, blockNonTunDns, tunLuid, addedTun);
-                                }
-                                if (ok)
-                                {
-                                    DeleteFilterIdsLocked(_tunPermitFilterIds);
-                                    nextTun = addedTun;
-                                }
-                            }
-
-                            if (ok && needProxy)
-                            {
-                                List<ulong> addedProxy = new List<ulong>();
-                                if (shouldBlockLocalProxy)
-                                {
-                                    ok = InstallLocalProxyBlockFiltersLocked(targetIds, safeProxyPorts, addedProxy);
-                                }
-                                if (ok)
-                                {
-                                    DeleteFilterIdsLocked(_proxyBlockFilterIds);
-                                    nextProxy = addedProxy;
-                                }
-                            }
-
                             if (ok && FwpmTransactionCommit0(_engine) == 0)
                             {
-                                _baseFilterIds = nextBase;
-                                _tunPermitFilterIds = nextTun;
-                                _proxyBlockFilterIds = nextProxy;
-                                _lastBaseSig = baseSig;
-                                _lastTunSig = tunSig;
-                                _lastProxyBlockSig = proxySig;
+                                _baseFilterIds = added;
+                                _lastBaseSig = blockSig;
                             }
                             else
                             {
@@ -9075,47 +9055,37 @@ namespace TunGuard
                     finally
                     {
                         DisposeIdentities(targetIds);
-                        DisposeIdentities(mihomoIds);
                     }
                 }
-
-                int totalFilters = _baseFilterIds.Count + _tunPermitFilterIds.Count + _proxyBlockFilterIds.Count;
-                string targetDesc = BuildTargetCountDesc(safeExes.Count, safePkgs.Count, blockNonTunDns);
-                string statusText = shouldPermitTun
-                    ? ("已启用 · 仅放行 TUN (" + targetDesc + ")")
-                    : ("已阻断非本地出站 (" + targetDesc + ")");
 
                 _snapshot = new WfpStateSnapshot
                 {
                     Enabled = true,
                     Active = true,
                     Degraded = false,
-                    BlockingNow = !shouldPermitTun,
-                    DnsGuardActive = blockNonTunDns,
+                    BlockingNow = true,
                     ExeTargetCount = safeExes.Count,
                     PackageTargetCount = safePkgs.Count,
-                    ActiveFilterCount = totalFilters,
-                    StatusText = statusText
+                    ActiveFilterCount = _baseFilterIds.Count,
+                    StatusText = "已阻断出站与本地代理 (" + targetDesc + ")"
                 };
                 return _snapshot;
             }
         }
 
-        private static string BuildTargetCountDesc(int exeCount, int pkgCount, bool dnsGuard)
+        private static string BuildTargetCountDesc(int exeCount, int pkgCount)
         {
             List<string> parts = new List<string>(3);
             if (exeCount > 0) parts.Add(exeCount + "程序");
             if (pkgCount > 0) parts.Add(pkgCount + "MSIX");
-            if (dnsGuard) parts.Add("DNS53");
             return parts.Count > 0 ? string.Join("+", parts.ToArray()) : "0目标";
         }
 
         private void ClearAllFiltersLocked()
         {
-            if (_baseFilterIds.Count == 0 && _tunPermitFilterIds.Count == 0 && _proxyBlockFilterIds.Count == 0)
+            if (_baseFilterIds.Count == 0 && _proxyBlockFilterIds.Count == 0)
             {
                 _lastBaseSig = string.Empty;
-                _lastTunSig = string.Empty;
                 _lastProxyBlockSig = string.Empty;
                 return;
             }
@@ -9131,16 +9101,13 @@ namespace TunGuard
             }
 
             DeleteFilterIdsLocked(_baseFilterIds);
-            DeleteFilterIdsLocked(_tunPermitFilterIds);
             DeleteFilterIdsLocked(_proxyBlockFilterIds);
 
             if (FwpmTransactionCommit0(_engine) == 0)
             {
                 _baseFilterIds.Clear();
-                _tunPermitFilterIds.Clear();
                 _proxyBlockFilterIds.Clear();
                 _lastBaseSig = string.Empty;
-                _lastTunSig = string.Empty;
                 _lastProxyBlockSig = string.Empty;
             }
             else
@@ -9149,17 +9116,35 @@ namespace TunGuard
             }
         }
 
-        private bool InstallBaseFiltersLocked(
+        // Atomic single-transaction install for the blocked state:
+        //  - Weight 14: BLOCK controlled apps -> loopback blocked local proxy ports
+        //  - Weight 12: PERMIT loopback (so app-internal IPC keeps working)
+        //  - Weight 1:  BLOCK all non-local outbound
+        private bool InstallBlockedFiltersLocked(
             List<ResolvedIdentity> targets,
-            bool blockNonTunDns,
-            List<ResolvedIdentity> mihomoIds,
+            List<ushort> proxyPorts,
             List<ulong> outIds)
         {
+            FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
+
             for (int i = 0; i < targets.Count; i++)
             {
                 ResolvedIdentity id = targets[i];
                 FWPM_FILTER_CONDITION0 idCond = MakeIdentityCondition(id);
-                FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
+
+                // Weight 14: BLOCK loopback proxy ports while unsafe (V4 + V6)
+                for (int p = 0; p < proxyPorts.Count; p++)
+                {
+                    FWPM_FILTER_CONDITION0 portCond = MakeRemotePortCondition(proxyPorts[p]);
+                    if (!AddFilterPairV4V6Locked(
+                        FWP_ACTION_BLOCK,
+                        WEIGHT_BLOCK_LOCAL_PROXY,
+                        new FWPM_FILTER_CONDITION0[] { idCond, loopbackCond, portCond },
+                        outIds))
+                    {
+                        return false;
+                    }
+                }
 
                 // Weight 12: PERMIT Loopback (V4 + V6)
                 if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_LOOPBACK, new FWPM_FILTER_CONDITION0[] { idCond, loopbackCond }, outIds))
@@ -9174,102 +9159,6 @@ namespace TunGuard
                 }
             }
 
-            if (blockNonTunDns)
-            {
-                FWPM_FILTER_CONDITION0 dnsPortCond = MakeRemotePortCondition(DNS_PORT);
-                FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
-
-                // Weight 12: PERMIT Loopback DNS 53 (V4 + V6)
-                if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_LOOPBACK, new FWPM_FILTER_CONDITION0[] { dnsPortCond, loopbackCond }, outIds))
-                {
-                    return false;
-                }
-
-                // Weight 11: PERMIT Mihomo core DNS 53 (V4 + V6)
-                if (mihomoIds != null)
-                {
-                    for (int i = 0; i < mihomoIds.Count; i++)
-                    {
-                        FWPM_FILTER_CONDITION0 mihomoCond = MakeIdentityCondition(mihomoIds[i]);
-                        if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_MIHOMO_DNS, new FWPM_FILTER_CONDITION0[] { mihomoCond, dnsPortCond }, outIds))
-                        {
-                            return false;
-                        }
-                    }
-                }
-
-                // Weight 1: BLOCK all non-TUN DNS 53 (V4 + V6)
-                if (!AddFilterPairV4V6Locked(FWP_ACTION_BLOCK, WEIGHT_BLOCK_ALL, new FWPM_FILTER_CONDITION0[] { dnsPortCond }, outIds))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        private bool InstallTunPermitFiltersLocked(
-            List<ResolvedIdentity> targets,
-            bool blockNonTunDns,
-            ulong tunLuid,
-            List<ulong> outIds)
-        {
-            IntPtr pLuid = Marshal.AllocHGlobal(sizeof(ulong));
-            try
-            {
-                Marshal.WriteInt64(pLuid, unchecked((long)tunLuid));
-                FWPM_FILTER_CONDITION0 tunCond = MakeLocalInterfaceCondition(pLuid);
-
-                for (int i = 0; i < targets.Count; i++)
-                {
-                    FWPM_FILTER_CONDITION0 idCond = MakeIdentityCondition(targets[i]);
-                    // Weight 10: PERMIT TUN interface (V4 + V6)
-                    if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_TUN, new FWPM_FILTER_CONDITION0[] { idCond, tunCond }, outIds))
-                    {
-                        return false;
-                    }
-                }
-
-                if (blockNonTunDns)
-                {
-                    FWPM_FILTER_CONDITION0 dnsPortCond = MakeRemotePortCondition(DNS_PORT);
-                    if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_TUN, new FWPM_FILTER_CONDITION0[] { dnsPortCond, tunCond }, outIds))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(pLuid);
-            }
-        }
-
-        private bool InstallLocalProxyBlockFiltersLocked(
-            List<ResolvedIdentity> targets,
-            List<ushort> proxyPorts,
-            List<ulong> outIds)
-        {
-            FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
-            for (int p = 0; p < proxyPorts.Count; p++)
-            {
-                FWPM_FILTER_CONDITION0 portCond = MakeRemotePortCondition(proxyPorts[p]);
-                for (int i = 0; i < targets.Count; i++)
-                {
-                    FWPM_FILTER_CONDITION0 idCond = MakeIdentityCondition(targets[i]);
-                    // Weight 14 (> Loopback 12): BLOCK local Clash proxy port while unsafe
-                    if (!AddFilterPairV4V6Locked(
-                        FWP_ACTION_BLOCK,
-                        WEIGHT_BLOCK_LOCAL_PROXY,
-                        new FWPM_FILTER_CONDITION0[] { idCond, loopbackCond, portCond },
-                        outIds))
-                    {
-                        return false;
-                    }
-                }
-            }
             return true;
         }
 
@@ -9380,16 +9269,6 @@ namespace TunGuard
             c.matchType = FWP_MATCH_TYPE.FWP_MATCH_FLAGS_ALL_SET;
             c.conditionValue.type = FWP_DATA_TYPE.FWP_UINT32;
             c.conditionValue.uint32 = FWP_CONDITION_FLAG_IS_LOOPBACK;
-            return c;
-        }
-
-        private static FWPM_FILTER_CONDITION0 MakeLocalInterfaceCondition(IntPtr luidPtr)
-        {
-            FWPM_FILTER_CONDITION0 c = new FWPM_FILTER_CONDITION0();
-            c.fieldKey = FWPM_CONDITION_IP_LOCAL_INTERFACE;
-            c.matchType = FWP_MATCH_TYPE.FWP_MATCH_EQUAL;
-            c.conditionValue.type = FWP_DATA_TYPE.FWP_UINT64;
-            c.conditionValue.uint64Ptr = luidPtr;
             return c;
         }
 
@@ -9525,46 +9404,19 @@ namespace TunGuard
                     _engine = IntPtr.Zero;
                 }
                 _baseFilterIds.Clear();
-                _tunPermitFilterIds.Clear();
                 _proxyBlockFilterIds.Clear();
                 FreeStaticNativeBuffersLocked();
             }
         }
     }
 
-    internal sealed class TunMonitor : IDisposable
+    internal sealed class GuardMonitor : IDisposable
     {
-        private const ushort AF_UNSPEC = 0;
-        private const ushort AF_INET = 2;
-        private const int MibIfTableNormal = 0;
-
-        // Verified x64 Windows MIB_IF_TABLE2 / MIB_IF_ROW2 offsets
-        private const int IF_TABLE_ENTRIES_OFFSET = 8;
-        private const int IF_ROW_SIZE = 1352;
-        private const int IF_ROW_LUID_OFFSET = 0;
-        private const int IF_ROW_INDEX_OFFSET = 8;
-        private const int IF_ROW_ALIAS_OFFSET = 28;
-        private const int IF_ROW_DESC_OFFSET = 542;
-        private const int IF_ROW_FLAGS_OFFSET = 1152;
-        private const byte IF_ROW_FLAG_FILTER = 0x02;
-        private const byte IF_ROW_FLAG_PAUSED = 0x20;
-        private const int IF_ROW_OPER_STATUS_OFFSET = 1156;
-        private const int IF_ROW_MEDIA_STATE_OFFSET = 1164;
-
-        // Verified x64 Windows MIB_IPFORWARD_TABLE2 / MIB_IPFORWARD_ROW2 offsets
-        private const int FWD_TABLE_ENTRIES_OFFSET = 8;
-        private const int FWD_ROW_SIZE = 104;
-        private const int FWD_ROW_IFINDEX_OFFSET = 8;
-        private const int FWD_ROW_DEST_FAMILY_OFFSET = 12;
-        private const int FWD_ROW_DEST_ADDR_OFFSET = 16;
-        private const int FWD_ROW_PREFIXLEN_OFFSET = 40;
-
         private const int ACTIVE_INTERVAL_MS = 250;
         private const int INACTIVE_GUARD_INTERVAL_MS = 30;
         private const int INACTIVE_WFP_WATCH_INTERVAL_MS = 100;
         private const int PAUSED_INTERVAL_MS = 1000;
         private const int CONFIG_STAT_INTERVAL_MS = 1000;
-        private const int INACTIVE_ADAPTER_POLL_MS = 500;
         private const int NODE_CHECK_INTERVAL_ACTIVE_MS = 250;
         private const int NODE_CHECK_INTERVAL_INACTIVE_MS = 300;
         private const int INACTIVE_FULL_KILL_SCAN_MS = 3000;
@@ -9573,72 +9425,25 @@ namespace TunGuard
         private const int STATIC_APP_RESCAN_INTERVAL_MS = 300000;
         private const int CACHE_PERSIST_INTERVAL_MS = 10000;
 
-        private static readonly byte[] ZeroIfRowTemplate = new byte[IF_ROW_SIZE];
         private static readonly int[] FileRetryDelaysMs = new int[] { 1, 2, 3, 5, 5 };
 
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        private delegate void IpInterfaceChangeCallback(IntPtr callerContext, IntPtr row, int notificationType);
-
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        private delegate void IpForwardChangeCallback(IntPtr callerContext, IntPtr row, int notificationType);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern uint GetIfEntry2(IntPtr row);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern uint GetIfTable2Ex(int level, out IntPtr table);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern uint GetIpForwardTable2(ushort family, out IntPtr table);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern void FreeMibTable(IntPtr memory);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern uint NotifyIpInterfaceChange(
-            ushort family,
-            IpInterfaceChangeCallback callback,
-            IntPtr callerContext,
-            [MarshalAs(UnmanagedType.U1)] bool initialNotification,
-            out IntPtr notificationHandle);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern uint NotifyRouteChange2(
-            ushort family,
-            IpForwardChangeCallback callback,
-            IntPtr callerContext,
-            [MarshalAs(UnmanagedType.U1)] bool initialNotification,
-            out IntPtr notificationHandle);
-
-        [DllImport("iphlpapi.dll")]
-        private static extern uint CancelMibChangeNotify2(IntPtr notificationHandle);
-
         private readonly string _configDir;
-        private readonly string _vergeYamlPath;
         private readonly string _clashYamlPath;
         private readonly string _baseClashYamlPath;
         private readonly string _nodeConfigPath;
         private readonly MihomoClient _mihomoClient = new MihomoClient();
 
-        // Keep delegates rooted so GC never collects native callbacks
-        private readonly IpInterfaceChangeCallback _ifaceCallback;
-        private readonly IpForwardChangeCallback _routeCallback;
-        private IntPtr _ifaceNotifyHandle = IntPtr.Zero;
-        private IntPtr _routeNotifyHandle = IntPtr.Zero;
         private FileSystemWatcher _watcher;
 
         // Single-threaded monitor/killer resources owned by Start() -> _watchdogThread
         private readonly TargetProcessKiller _killer = new TargetProcessKiller();
         private readonly GuardedAppPathResolver _pathResolver = new GuardedAppPathResolver();
         private readonly WfpKillSwitch _wfp = new WfpKillSwitch();
-        private IntPtr _ifRowBuffer;
 
         // Lightweight signal state between callbacks and _watchdogThread (held for nanoseconds)
         private readonly object _signalLock = new object();
-        private bool _pendingVergeReload;
         private bool _pendingClashReload;
         private bool _pendingBaseClashReload;
-        private bool _pendingAdapterRecheck;
         private bool _pendingNodeRecheck;
         private bool _pendingRulesRefresh;
         private bool _pendingNodeConfigReload;
@@ -9648,9 +9453,6 @@ namespace TunGuard
         private string _pendingTriggerSource;
 
         // Cached parsed config values & file metadata (owned by _watchdogThread after Start())
-        private bool? _vergeEnableTun;
-        private bool _clashAutoRoute = true;
-        private string _customTunDevice;
         private string _clashExternalController;
         private string _clashExternalPipe;
         private string _clashSecret;
@@ -9664,10 +9466,6 @@ namespace TunGuard
         private ushort _baseHttpPort;
         private ushort _baseSocksPort;
         private readonly List<ushort> _clashLocalProxyPorts = new List<ushort>(3);
-        private bool _vergeStatValid;
-        private bool _vergeLastExists;
-        private long _vergeLastWriteTicks;
-        private long _vergeLastLength;
         private bool _clashStatValid;
         private bool _clashLastExists;
         private long _clashLastWriteTicks;
@@ -9684,17 +9482,16 @@ namespace TunGuard
         private volatile NodeGuardConfig _nodeConfig;
         private NodeEvaluationResult _lastNodeEval;
         private bool _hasNodeEval;
-        private string _cachedTunOkAlias;
-        private string _cachedTunOkReason;
+
+        // Antigravity client proxy port (0 = disabled); merged into WFP blocked loopback ports.
+        private volatile int _antigravityProxyPort;
 
         private readonly object _statusLock = new object();
-        private TunStatus _currentStatus;
+        private GuardStatus _currentStatus;
         private volatile bool _running;
         private volatile bool _disposed;
         private volatile bool _monitoringEnabled = true;
-        private volatile bool _isTunActive;
-        private volatile bool _isGuardSafe;
-        private volatile uint _lastKnownTunIfIndex;
+        private volatile bool _isGuardSafe = true;
 
         private Thread _watchdogThread;
         private readonly ManualResetEvent _stopEvent = new ManualResetEvent(false);
@@ -9702,10 +9499,10 @@ namespace TunGuard
         private long _lastAccessDeniedLogTicks;
         private static readonly long AccessDeniedLogCooldownTicks = TimeSpan.FromSeconds(10).Ticks;
 
-        public event Action<TunStatus> StatusChanged;
-        public event Action<KillResult, string, TunStatus> ProcessesKilled;
-        public event Action<GuardedAppFlags, string, TunStatus> WfpBlocked;
-        public event Action<GuardedAppFlags, TunStatus> GuardedAppLaunchedWhileBlocked;
+        public event Action<GuardStatus> StatusChanged;
+        public event Action<KillResult, string, GuardStatus> ProcessesKilled;
+        public event Action<GuardedAppFlags, string, GuardStatus> WfpBlocked;
+        public event Action<GuardedAppFlags, GuardStatus> GuardedAppLaunchedWhileBlocked;
         public event Action<int, GuardedAppFlags, string> AccessDenied;
         public event Action<NodeGuardConfig> NodeConfigChanged;
 
@@ -9717,6 +9514,21 @@ namespace TunGuard
         public string NodeConfigPath
         {
             get { return _nodeConfigPath; }
+        }
+
+        public void SetAntigravityProxyPort(int port)
+        {
+            int normalized = (port > 0 && port <= 65535) ? port : 0;
+            if (_antigravityProxyPort == normalized)
+            {
+                return;
+            }
+            _antigravityProxyPort = normalized;
+            if (normalized > 0)
+            {
+                AppLogger.Info("WFP", "已纳入 Antigravity 本地代理端口: 127.0.0.1:" + normalized);
+            }
+            SignalWake("Antigravity 代理端口更新", false, false, false, true, false, false);
         }
 
         public bool MonitoringEnabled
@@ -9732,17 +9544,17 @@ namespace TunGuard
                 }
                 if (value)
                 {
-                    SignalWake("恢复监控", true, true, true, true, true, true, true, false);
+                    SignalWake("恢复监控", true, true, true, true, true, true);
                 }
                 else
                 {
                     // Wake watchdog so it can immediately switch to low-frequency paused cadence
-                    SignalWake(null, false, false, false, false, false, false, false, false);
+                    SignalWake(null, false, false, false, false, false, false);
                 }
             }
         }
 
-        public TunStatus CurrentStatus
+        public GuardStatus CurrentStatus
         {
             get
             {
@@ -9753,19 +9565,14 @@ namespace TunGuard
             }
         }
 
-        public TunMonitor()
+        public GuardMonitor()
         {
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             _configDir = Path.Combine(appData, "io.github.clash-verge-rev.clash-verge-rev");
-            _vergeYamlPath = Path.Combine(_configDir, "verge.yaml");
             _clashYamlPath = Path.Combine(_configDir, "clash-verge.yaml");
             _baseClashYamlPath = Path.Combine(_configDir, "config.yaml");
             _nodeConfigPath = NodeGuardConfigStore.GetConfigPath();
             _nodeConfig = NodeGuardConfigStore.LoadOrDefault(_nodeConfigPath);
-
-            _ifaceCallback = OnIpInterfaceChanged;
-            _routeCallback = OnRouteChanged;
-            _ifRowBuffer = Marshal.AllocHGlobal(IF_ROW_SIZE);
         }
 
         public void ApplyNodeGuardConfig(NodeGuardConfig config)
@@ -9781,7 +9588,7 @@ namespace TunGuard
             {
                 _pendingPathDiscover = true;
             }
-            SignalWake("守护配置更新", false, false, false, false, true, true, true, true);
+            SignalWake("守护配置更新", false, false, true, true, true, true);
         }
 
         public bool UpdateThemeMode(string themeMode, out string error)
@@ -9832,7 +9639,7 @@ namespace TunGuard
                 {
                     _pendingPathDiscover = true;
                 }
-                SignalWake("控制面板自动检测受控应用", false, false, false, false, false, false, false, false);
+                SignalWake("控制面板自动检测受控应用", false, false, false, false, false, false);
             }
 
             AppPathDiagnostics diag = _pathResolver.GetDiagnostics();
@@ -9859,14 +9666,13 @@ namespace TunGuard
             }
             _running = true;
 
-            ReadVergeYamlSafe(true);
             ReadClashYamlSafe(true);
             ReadBaseClashYamlSafe(true);
             SyncMihomoConnectionConfig();
             ReadNodeGuardConfigSafe(true);
 
             AppLogger.Initialize(_nodeConfig != null ? _nodeConfig.LogDirectory : string.Empty);
-            AppLogger.Info("APP", "TunGuard 启动 | 配置: " + FormatConfigSummary(_nodeConfig) + " | 日志目录: " + AppLogger.EffectiveLogDirectory);
+            AppLogger.Info("APP", "ProxyGuard 启动 | 配置: " + FormatConfigSummary(_nodeConfig) + " | 日志目录: " + AppLogger.EffectiveLogDirectory);
 
             // Prepare WFP engine and pre-discovered app paths BEFORE first evaluation
             _pathResolver.LoadFromConfigCache(_nodeConfig);
@@ -9888,21 +9694,15 @@ namespace TunGuard
             }
 
             bool unusedFullScan;
-            EvaluateAndEnforce("初始检查", true, true, true, true, true, out unusedFullScan);
+            EvaluateAndEnforce("初始检查", true, true, true, true, out unusedFullScan);
 
-            // 1. Kernel IP interface change notification (< 1ms; callback only signals wake event)
-            NotifyIpInterfaceChange(AF_UNSPEC, _ifaceCallback, IntPtr.Zero, false, out _ifaceNotifyHandle);
-
-            // 2. Kernel IPv4 route change notification (< 1ms; callback only signals wake event)
-            NotifyRouteChange2(AF_INET, _routeCallback, IntPtr.Zero, false, out _routeNotifyHandle);
-
-            // 3. Clash Verge config watcher (< 1ms on UI toggle, often BEFORE adapter teardown)
+            // 1. Clash Verge config watcher (clash-verge.yaml / config.yaml / profiles.yaml)
             EnsureConfigWatcher();
 
-            // 4. Dedicated high-priority watchdog & event-processing thread (immune to UI loops & NSI deadlocks)
+            // 2. Dedicated high-priority watchdog & event-processing thread (immune to UI loops)
             _watchdogThread = new Thread(WatchdogLoop)
             {
-                Name = "TunWatchdog",
+                Name = "ProxyGuardWatchdog",
                 IsBackground = true,
                 Priority = ThreadPriority.Highest
             };
@@ -9935,7 +9735,7 @@ namespace TunGuard
             }
             catch
             {
-                // Kernel adapter/route monitoring still works even if FileSystemWatcher cannot attach
+                // Periodic stat polling in WatchdogLoop still works even if FileSystemWatcher cannot attach
             }
         }
 
@@ -9995,10 +9795,8 @@ namespace TunGuard
             lock (_signalLock)
             {
                 _watcherNeedsRestart = true;
-                _pendingVergeReload = true;
                 _pendingClashReload = true;
                 _pendingBaseClashReload = true;
-                _pendingAdapterRecheck = true;
                 _pendingNodeRecheck = true;
                 _pendingRulesRefresh = true;
             }
@@ -10007,78 +9805,31 @@ namespace TunGuard
 
         private static bool IsRelevantConfigFile(string name)
         {
-            return string.Equals(name, "verge.yaml", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(name, "clash-verge.yaml", StringComparison.OrdinalIgnoreCase) ||
+            return string.Equals(name, "clash-verge.yaml", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(name, "config.yaml", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(name, "profiles.yaml", StringComparison.OrdinalIgnoreCase);
         }
 
         private void SignalConfigFileChange(string fileName)
         {
-            if (string.Equals(fileName, "verge.yaml", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(fileName, "clash-verge.yaml", StringComparison.OrdinalIgnoreCase))
             {
-                SignalWake("配置变更: verge.yaml", true, false, false, true, false, false, false, false);
-            }
-            else if (string.Equals(fileName, "clash-verge.yaml", StringComparison.OrdinalIgnoreCase))
-            {
-                SignalWake("配置变更: clash-verge.yaml", false, true, false, true, true, true, false, false);
+                SignalWake("配置变更: clash-verge.yaml", true, false, true, true, false, false);
             }
             else if (string.Equals(fileName, "config.yaml", StringComparison.OrdinalIgnoreCase))
             {
-                SignalWake("配置变更: config.yaml", false, false, true, false, true, false, false, false);
+                SignalWake("配置变更: config.yaml", false, true, true, false, false, false);
             }
             else if (string.Equals(fileName, "profiles.yaml", StringComparison.OrdinalIgnoreCase))
             {
-                SignalWake("节点配置变更: profiles.yaml", false, false, false, false, true, true, false, false);
+                SignalWake("节点配置变更: profiles.yaml", false, false, true, true, false, false);
             }
-        }
-
-        private void OnIpInterfaceChanged(IntPtr callerContext, IntPtr row, int notificationType)
-        {
-            if (!_running)
-            {
-                return;
-            }
-            // Never call IP Helper APIs or block inside NSI notification callbacks; wake watchdog instead.
-            SignalWake("网卡状态变更", false, false, false, true, false, false, false, false);
-        }
-
-        private void OnRouteChanged(IntPtr callerContext, IntPtr row, int notificationType)
-        {
-            if (!_running)
-            {
-                return;
-            }
-
-            // Fast-path filter: ignore non-default routes (> /1) and unrelated interfaces while TUN is active
-            if (row != IntPtr.Zero)
-            {
-                byte prefixLen = Marshal.ReadByte(row, FWD_ROW_PREFIXLEN_OFFSET);
-                if (prefixLen > 1)
-                {
-                    return;
-                }
-
-                uint lastIf = _lastKnownTunIfIndex;
-                if (_isTunActive && lastIf != 0)
-                {
-                    uint ifIdx = (uint)Marshal.ReadInt32(row, FWD_ROW_IFINDEX_OFFSET);
-                    if (ifIdx != lastIf)
-                    {
-                        return;
-                    }
-                }
-            }
-
-            SignalWake("路由表变更", false, false, false, true, false, false, false, false);
         }
 
         private void SignalWake(
             string triggerSource,
-            bool reloadVerge,
             bool reloadClash,
             bool reloadBaseClash,
-            bool recheckAdapter,
             bool recheckNode,
             bool refreshRules,
             bool fullProcessScan,
@@ -10091,10 +9842,8 @@ namespace TunGuard
 
             lock (_signalLock)
             {
-                if (reloadVerge) _pendingVergeReload = true;
                 if (reloadClash) _pendingClashReload = true;
                 if (reloadBaseClash) _pendingBaseClashReload = true;
-                if (recheckAdapter) _pendingAdapterRecheck = true;
                 if (recheckNode) _pendingNodeRecheck = true;
                 if (refreshRules) _pendingRulesRefresh = true;
                 if (fullProcessScan) _pendingFullProcessScan = true;
@@ -10128,7 +9877,6 @@ namespace TunGuard
             WaitHandle[] waitHandles = new WaitHandle[] { _stopEvent, _wakeEvent };
             Stopwatch clock = Stopwatch.StartNew();
             long lastConfigStatMs = 0;
-            long lastAdapterCheckMs = 0;
             long lastNodeCheckMs = 0;
             long lastFullScanMs = 0;
             long lastWatcherRetryMs = 0;
@@ -10141,7 +9889,6 @@ namespace TunGuard
             {
                 bool monitoring = _monitoringEnabled;
                 bool safe = _isGuardSafe;
-                bool tunActive = _isTunActive;
                 NodeGuardConfig loopCfg = _nodeConfig;
                 bool hasActiveTargets = loopCfg != null && loopCfg.GetGuardedAppFlags() != GuardedAppFlags.None;
                 bool needsFastKillGuard = !safe && hasActiveTargets &&
@@ -10170,10 +9917,8 @@ namespace TunGuard
 
                 long nowMs = clock.ElapsedMilliseconds;
 
-                bool reloadVerge;
                 bool reloadClash;
                 bool reloadBaseClash;
-                bool recheckAdapter;
                 bool recheckNode;
                 bool refreshRules;
                 bool reloadNodeConfig;
@@ -10184,10 +9929,8 @@ namespace TunGuard
 
                 lock (_signalLock)
                 {
-                    reloadVerge = _pendingVergeReload;
                     reloadClash = _pendingClashReload;
                     reloadBaseClash = _pendingBaseClashReload;
-                    recheckAdapter = _pendingAdapterRecheck;
                     recheckNode = _pendingNodeRecheck;
                     refreshRules = _pendingRulesRefresh;
                     reloadNodeConfig = _pendingNodeConfigReload;
@@ -10196,10 +9939,8 @@ namespace TunGuard
                     restartWatcher = _watcherNeedsRestart;
                     triggerSource = _pendingTriggerSource;
 
-                    _pendingVergeReload = false;
                     _pendingClashReload = false;
                     _pendingBaseClashReload = false;
-                    _pendingAdapterRecheck = false;
                     _pendingNodeRecheck = false;
                     _pendingRulesRefresh = false;
                     _pendingNodeConfigReload = false;
@@ -10216,11 +9957,6 @@ namespace TunGuard
                 }
 
                 bool clashConnChanged = false;
-                if (reloadVerge)
-                {
-                    ReadVergeYamlSafe(true);
-                    lastConfigStatMs = nowMs;
-                }
                 if (reloadClash)
                 {
                     if (ReadClashYamlSafe(true))
@@ -10246,17 +9982,12 @@ namespace TunGuard
                     refreshRules = true;
                 }
 
-                if (!reloadVerge && !reloadClash && !reloadBaseClash && (nowMs - lastConfigStatMs >= CONFIG_STAT_INTERVAL_MS))
+                if (!reloadClash && !reloadBaseClash && (nowMs - lastConfigStatMs >= CONFIG_STAT_INTERVAL_MS))
                 {
                     lastConfigStatMs = nowMs;
-                    bool vergeChanged = ReadVergeYamlSafe(false);
                     bool clashChanged = ReadClashYamlSafe(false);
                     bool baseChanged = ReadBaseClashYamlSafe(false);
                     bool nodeCfgChanged = ReadNodeGuardConfigSafe(false);
-                    if (vergeChanged || clashChanged)
-                    {
-                        recheckAdapter = true;
-                    }
                     if (clashChanged || baseChanged)
                     {
                         clashConnChanged = true;
@@ -10323,13 +10054,6 @@ namespace TunGuard
                     recheckNode = true;
                 }
 
-                int adapterPollInterval = !monitoring
-                    ? PAUSED_INTERVAL_MS
-                    : (tunActive ? ACTIVE_INTERVAL_MS : INACTIVE_ADAPTER_POLL_MS);
-                bool shouldCheckAdapter =
-                    recheckAdapter ||
-                    (nowMs - lastAdapterCheckMs >= adapterPollInterval);
-
                 bool nodeGuardEnabled = nodeCfg != null && nodeCfg.Enabled;
                 int nodePollInterval = safe ? NODE_CHECK_INTERVAL_ACTIVE_MS : NODE_CHECK_INTERVAL_INACTIVE_MS;
                 bool shouldCheckNode =
@@ -10341,10 +10065,6 @@ namespace TunGuard
                     forceFullScan ||
                     (monitoring && !safe && (nowMs - lastFullScanMs >= INACTIVE_FULL_KILL_SCAN_MS));
 
-                if (shouldCheckAdapter)
-                {
-                    lastAdapterCheckMs = nowMs;
-                }
                 if (shouldCheckNode)
                 {
                     lastNodeCheckMs = nowMs;
@@ -10352,9 +10072,9 @@ namespace TunGuard
 
                 string source = !string.IsNullOrEmpty(triggerSource)
                     ? triggerSource
-                    : (shouldCheckNode && !shouldCheckAdapter ? "节点状态巡检" : "定时巡检");
+                    : (shouldCheckNode ? "节点状态巡检" : "定时巡检");
                 bool ranFullScan;
-                EvaluateAndEnforce(source, false, shouldCheckAdapter, shouldCheckNode, refreshRules, shouldFullScan, out ranFullScan);
+                EvaluateAndEnforce(source, false, shouldCheckNode, refreshRules, shouldFullScan, out ranFullScan);
                 if (ranFullScan)
                 {
                     lastFullScanMs = nowMs;
@@ -10389,54 +10109,50 @@ namespace TunGuard
         private void EvaluateAndEnforce(
             string triggerSource,
             bool forceNotify,
-            bool checkAdapter,
             bool checkNode,
             bool refreshRules,
             bool fullProcessScan,
             out bool ranFullScan)
         {
             ranFullScan = false;
-            TunStatus prev = _currentStatus;
+            GuardStatus prev = _currentStatus;
             bool wasSafe = _isGuardSafe;
+            bool monitoring = _monitoringEnabled;
             NodeGuardConfig nodeCfg = _nodeConfig ?? new NodeGuardConfig();
 
-            TunStatus next = QueryTunStatus(checkAdapter, prev);
-
-            if (!next.AdapterUp)
-            {
-                _lastKnownTunIfIndex = 0;
-            }
-            else if (next.AdapterIndex != 0)
-            {
-                _lastKnownTunIfIndex = next.AdapterIndex;
-            }
-
+            GuardStatus next = new GuardStatus();
+            next.MonitoringEnabled = monitoring;
             next.NodeGuardEnabled = nodeCfg.Enabled;
-            if (!nodeCfg.Enabled)
+
+            if (!monitoring)
             {
+                // Paused: pass-through, no kernel rules, gray tray.
+                next.IsGuardSafe = false;
+                next.IsNodeAllowed = false;
+                next.ClashMode = string.Empty;
+                next.ActiveProxyGroup = string.Empty;
+                next.ActiveNodeName = string.Empty;
+                next.ActiveNodeChain = string.Empty;
+                next.NodeReason = "实时监控已暂停";
+                next.Reason = "已暂停";
+                _hasNodeEval = false;
+            }
+            else if (!nodeCfg.Enabled)
+            {
+                // Node guard disabled: standby pass-through.
+                next.IsGuardSafe = true;
                 next.IsNodeAllowed = true;
                 next.ClashMode = string.Empty;
                 next.ActiveProxyGroup = string.Empty;
                 next.ActiveNodeName = string.Empty;
                 next.ActiveNodeChain = string.Empty;
                 next.NodeReason = "未启用节点守护";
-                _hasNodeEval = false;
-            }
-            else if (!next.IsTunActive)
-            {
-                // Short-circuit: TUN is already down; skip Clash API query to preserve <1ms kill speed
-                next.IsNodeAllowed = false;
-                next.ClashMode = prev.ClashMode ?? string.Empty;
-                next.ActiveProxyGroup = prev.ActiveProxyGroup ?? string.Empty;
-                next.ActiveNodeName = prev.ActiveNodeName ?? string.Empty;
-                next.ActiveNodeChain = prev.ActiveNodeChain ?? string.Empty;
-                next.NodeReason = "等待 TUN 启动";
+                next.Reason = "待机 (未启用节点守护)";
                 _hasNodeEval = false;
             }
             else
             {
-                bool mustQueryNow = _monitoringEnabled &&
-                                    (checkNode || !_hasNodeEval || !prev.IsTunActive || !prev.NodeGuardEnabled);
+                bool mustQueryNow = checkNode || !_hasNodeEval || !prev.NodeGuardEnabled;
                 NodeEvaluationResult nodeEval;
                 if (mustQueryNow)
                 {
@@ -10455,9 +10171,9 @@ namespace TunGuard
                 next.ActiveNodeName = nodeEval.ActiveNode ?? string.Empty;
                 next.ActiveNodeChain = nodeEval.ResolutionChain ?? string.Empty;
                 next.NodeReason = nodeEval.Reason ?? string.Empty;
+                next.IsGuardSafe = nodeEval.IsAllowed;
+                next.Reason = nodeEval.IsAllowed ? "节点合规" : "节点不合规";
             }
-
-            next.IsGuardSafe = next.IsTunActive && (!next.NodeGuardEnabled || next.IsNodeAllowed);
 
             // Enforce WFP FIRST (kernel-level atomic commit before process sweep & UI updates)
             GuardedAppFlags guardedApps = nodeCfg.GetGuardedAppFlags();
@@ -10465,22 +10181,20 @@ namespace TunGuard
             List<string> wfpPkgs;
             List<string> wfpMihomo;
             _pathResolver.BuildTargets(guardedApps, out wfpExes, out wfpPkgs, out wfpMihomo);
+            List<ushort> blockedPorts = BuildBlockedLoopbackPorts();
             WfpStateSnapshot wfpSnap = _wfp.SyncState(
-                _monitoringEnabled,
+                monitoring,
                 nodeCfg.WfpEnabled,
                 next.IsGuardSafe,
-                next.IsTunActive ? next.AdapterLuid : 0UL,
+                next.NodeGuardEnabled,
                 wfpExes,
                 wfpPkgs,
-                nodeCfg.WfpBlockNonTunDns,
-                wfpMihomo,
-                _clashLocalProxyPorts);
+                blockedPorts);
 
             next.WfpEnabled = wfpSnap.Enabled;
             next.WfpActive = wfpSnap.Active;
             next.WfpDegraded = wfpSnap.Degraded;
             next.WfpBlockingNow = wfpSnap.BlockingNow;
-            next.WfpDnsGuardActive = wfpSnap.DnsGuardActive;
             next.WfpExeTargetCount = wfpSnap.ExeTargetCount;
             next.WfpPackageTargetCount = wfpSnap.PackageTargetCount;
             next.WfpStatusText = wfpSnap.StatusText ?? string.Empty;
@@ -10493,7 +10207,7 @@ namespace TunGuard
             bool notifyWfpBlockOnly = false;
             GuardedAppFlags wfpBlockedApps = GuardedAppFlags.None;
             GuardedAppFlags launchedWhileBlockedApps = GuardedAppFlags.None;
-            if (_monitoringEnabled && !next.IsGuardSafe && guardedApps != GuardedAppFlags.None)
+            if (monitoring && !next.IsGuardSafe && guardedApps != GuardedAppFlags.None)
             {
                 bool becameUnsafe = wasSafe && !next.IsGuardSafe;
                 bool newlyDiscoveredForWfp = false;
@@ -10549,52 +10263,45 @@ namespace TunGuard
                     {
                         _pathResolver.BuildTargets(guardedApps, out wfpExes, out wfpPkgs, out wfpMihomo);
                         wfpSnap = _wfp.SyncState(
-                            _monitoringEnabled,
+                            monitoring,
                             nodeCfg.WfpEnabled,
                             next.IsGuardSafe,
-                            next.IsTunActive ? next.AdapterLuid : 0UL,
+                            next.NodeGuardEnabled,
                             wfpExes,
                             wfpPkgs,
-                            nodeCfg.WfpBlockNonTunDns,
-                            wfpMihomo,
-                            _clashLocalProxyPorts);
+                            blockedPorts);
                         next.WfpEnabled = wfpSnap.Enabled;
                         next.WfpActive = wfpSnap.Active;
                         next.WfpDegraded = wfpSnap.Degraded;
                         next.WfpBlockingNow = wfpSnap.BlockingNow;
-                        next.WfpDnsGuardActive = wfpSnap.DnsGuardActive;
                         next.WfpExeTargetCount = wfpSnap.ExeTargetCount;
                         next.WfpPackageTargetCount = wfpSnap.PackageTargetCount;
                         next.WfpStatusText = wfpSnap.StatusText ?? string.Empty;
                     }
                 }
             }
-            else if ((next.IsGuardSafe && !wasSafe) || guardedApps == GuardedAppFlags.None || !_monitoringEnabled)
+            else if ((next.IsGuardSafe && !wasSafe) || guardedApps == GuardedAppFlags.None || !monitoring)
             {
                 _killer.InvalidateCache();
             }
 
             bool changed = forceNotify ||
                            next.IsGuardSafe != prev.IsGuardSafe ||
-                           next.IsTunActive != prev.IsTunActive ||
-                           next.AdapterLuid != prev.AdapterLuid ||
+                           next.MonitoringEnabled != prev.MonitoringEnabled ||
                            next.NodeGuardEnabled != prev.NodeGuardEnabled ||
                            next.IsNodeAllowed != prev.IsNodeAllowed ||
                            next.WfpEnabled != prev.WfpEnabled ||
                            next.WfpActive != prev.WfpActive ||
                            next.WfpDegraded != prev.WfpDegraded ||
                            next.WfpBlockingNow != prev.WfpBlockingNow ||
-                           next.WfpDnsGuardActive != prev.WfpDnsGuardActive ||
                            next.WfpExeTargetCount != prev.WfpExeTargetCount ||
                            next.WfpPackageTargetCount != prev.WfpPackageTargetCount ||
                            !string.Equals(next.WfpStatusText, prev.WfpStatusText, StringComparison.Ordinal) ||
-                           !string.Equals(next.AdapterAlias, prev.AdapterAlias, StringComparison.Ordinal) ||
                            !string.Equals(next.Reason, prev.Reason, StringComparison.Ordinal) ||
                            !string.Equals(next.ActiveNodeName, prev.ActiveNodeName, StringComparison.Ordinal) ||
                            !string.Equals(next.ActiveProxyGroup, prev.ActiveProxyGroup, StringComparison.Ordinal) ||
                            !string.Equals(next.NodeReason, prev.NodeReason, StringComparison.Ordinal);
 
-            _isTunActive = next.IsTunActive;
             _isGuardSafe = next.IsGuardSafe;
             lock (_statusLock)
             {
@@ -10605,7 +10312,7 @@ namespace TunGuard
 
             if (killRes.KilledCount > 0)
             {
-                bool isNodeKill = next.IsTunActive && next.NodeGuardEnabled && !next.IsNodeAllowed;
+                bool isNodeKill = next.NodeGuardEnabled && !next.IsNodeAllowed;
                 string killAppsText = killRes.KilledApps != GuardedAppFlags.None
                     ? GuardedAppHelper.FormatNames(killRes.KilledApps)
                     : "受控应用";
@@ -10620,7 +10327,7 @@ namespace TunGuard
                         killRes.KilledCount,
                         killRes.FirstPassMs));
 
-                Action<KillResult, string, TunStatus> killedHandler = ProcessesKilled;
+                Action<KillResult, string, GuardStatus> killedHandler = ProcessesKilled;
                 if (killedHandler != null)
                 {
                     killedHandler(killRes, triggerSource, next);
@@ -10628,7 +10335,7 @@ namespace TunGuard
             }
             else if (notifyWfpBlockOnly)
             {
-                bool isNodeBlock = next.IsTunActive && next.NodeGuardEnabled && !next.IsNodeAllowed;
+                bool isNodeBlock = next.NodeGuardEnabled && !next.IsNodeAllowed;
                 string blockReason = isNodeBlock ? next.NodeReason : next.Reason;
                 string runningInfo = wfpBlockedApps != GuardedAppFlags.None
                     ? (" | 运行中受控应用: " + GuardedAppHelper.FormatNames(wfpBlockedApps))
@@ -10637,7 +10344,7 @@ namespace TunGuard
                     "GUARD",
                     string.Format("触发 WFP 内核断网 [{0}] | 原因: {1}{2}", triggerSource, blockReason, runningInfo));
 
-                Action<GuardedAppFlags, string, TunStatus> blockedHandler = WfpBlocked;
+                Action<GuardedAppFlags, string, GuardStatus> blockedHandler = WfpBlocked;
                 if (blockedHandler != null)
                 {
                     blockedHandler(wfpBlockedApps, triggerSource, next);
@@ -10645,7 +10352,7 @@ namespace TunGuard
             }
             else if (launchedWhileBlockedApps != GuardedAppFlags.None)
             {
-                bool isNodeBlock = next.IsTunActive && next.NodeGuardEnabled && !next.IsNodeAllowed;
+                bool isNodeBlock = next.NodeGuardEnabled && !next.IsNodeAllowed;
                 string blockReason = isNodeBlock ? next.NodeReason : next.Reason;
                 AppLogger.Warn(
                     "GUARD",
@@ -10654,7 +10361,7 @@ namespace TunGuard
                         GuardedAppHelper.FormatNames(launchedWhileBlockedApps),
                         blockReason));
 
-                Action<GuardedAppFlags, TunStatus> launchedHandler = GuardedAppLaunchedWhileBlocked;
+                Action<GuardedAppFlags, GuardStatus> launchedHandler = GuardedAppLaunchedWhileBlocked;
                 if (launchedHandler != null)
                 {
                     launchedHandler(launchedWhileBlockedApps, next);
@@ -10689,12 +10396,28 @@ namespace TunGuard
 
             if (changed)
             {
-                Action<TunStatus> statusHandler = StatusChanged;
+                Action<GuardStatus> statusHandler = StatusChanged;
                 if (statusHandler != null)
                 {
                     statusHandler(next);
                 }
             }
+        }
+
+        private List<ushort> BuildBlockedLoopbackPorts()
+        {
+            List<ushort> ports = new List<ushort>(_clashLocalProxyPorts.Count + 1);
+            for (int i = 0; i < _clashLocalProxyPorts.Count; i++)
+            {
+                AddUniquePort(ports, _clashLocalProxyPorts[i]);
+            }
+            int agpPort = _antigravityProxyPort;
+            if (agpPort > 0 && agpPort <= 65535)
+            {
+                AddUniquePort(ports, (ushort)agpPort);
+            }
+            ports.Sort();
+            return ports;
         }
 
         private static string FormatConfigSummary(NodeGuardConfig cfg)
@@ -10707,49 +10430,35 @@ namespace TunGuard
                 ? (cfg.WfpKillOnBlock ? "WFP+终止进程" : "仅WFP断网")
                 : "仅终止进程";
             return string.Format(
-                "受控应用=[{0}], {1}, 策略={2}, DNS53={3}, 弹窗={4}, 主题={5}",
+                "受控应用=[{0}], {1}, 策略={2}, 弹窗={3}, 主题={4}",
                 GuardedAppHelper.FormatShortNames(cfg.GetGuardedAppFlags()),
                 cfg.GetSummaryText(),
                 modeDesc,
-                cfg.WfpBlockNonTunDns ? "开" : "关",
                 cfg.PopupOnBlock ? "开" : "关",
                 IosTheme.FormatThemeModeLabel(cfg.ThemeMode));
         }
 
-        private void LogStatusTransitions(TunStatus prev, TunStatus next, bool isInitial, string triggerSource)
+        private void LogStatusTransitions(GuardStatus prev, GuardStatus next, bool isInitial, string triggerSource)
         {
             if (isInitial)
             {
-                string tunDesc = next.IsTunActive
-                    ? string.Format("{0} (LUID=0x{1:X})", next.Reason, next.AdapterLuid)
-                    : next.Reason;
                 string nodeDesc = next.NodeGuardEnabled
                     ? (string.IsNullOrEmpty(next.ActiveNodeChain) ? next.NodeReason : (next.NodeReason + " [" + next.ActiveNodeChain + "]"))
                     : "未启用";
                 AppLogger.Info(
                     "STATUS",
                     string.Format(
-                        "初始检测完成 | 安全={0} | TUN={1} | 节点={2} | WFP={3}",
+                        "初始检测完成 | 安全={0} | 监控={1} | 节点={2} | WFP={3}",
                         next.IsGuardSafe ? "是" : "否",
-                        tunDesc,
+                        next.MonitoringEnabled ? "运行中" : "已暂停",
                         nodeDesc,
                         string.IsNullOrEmpty(next.WfpStatusText) ? "未启用" : next.WfpStatusText));
                 return;
             }
 
-            if (prev.IsTunActive != next.IsTunActive ||
-                prev.AdapterLuid != next.AdapterLuid ||
-                !string.Equals(prev.Reason, next.Reason, StringComparison.Ordinal))
+            if (prev.MonitoringEnabled != next.MonitoringEnabled)
             {
-                string luidPart = next.AdapterLuid != 0 ? (" | LUID=0x" + next.AdapterLuid.ToString("X")) : string.Empty;
-                if (next.IsTunActive)
-                {
-                    AppLogger.Info("TUN", string.Format("TUN 状态变更 [{0}]: {1}{2}", triggerSource, next.Reason, luidPart));
-                }
-                else
-                {
-                    AppLogger.Warn("TUN", string.Format("TUN 状态异常 [{0}]: {1}", triggerSource, next.Reason));
-                }
+                AppLogger.Info("APP", next.MonitoringEnabled ? "实时监控已恢复" : "实时监控已暂停 (内核规则已清空)");
             }
 
             if (prev.NodeGuardEnabled != next.NodeGuardEnabled ||
@@ -10760,7 +10469,7 @@ namespace TunGuard
             {
                 if (!next.NodeGuardEnabled)
                 {
-                    AppLogger.Info("NODE", "节点守护已关闭");
+                    AppLogger.Info("NODE", "节点守护已关闭 (待机放行)");
                 }
                 else
                 {
@@ -10792,383 +10501,6 @@ namespace TunGuard
             }
         }
 
-        private TunStatus QueryTunStatus(bool checkAdapter, TunStatus previous)
-        {
-            bool? vergeEnable = _vergeEnableTun;
-            bool autoRoute = _clashAutoRoute;
-            string customDevice = _customTunDevice;
-
-            // verge.yaml explicitly says enable_tun_mode: false -> short-circuit in <0.01ms to kill immediately
-            bool configAllows = (vergeEnable != false);
-            if (!configAllows)
-            {
-                return new TunStatus
-                {
-                    IsTunActive = false,
-                    ConfigEnabled = false,
-                    AdapterUp = false,
-                    HasDefaultRoute = false,
-                    AutoRouteRequired = autoRoute,
-                    AdapterIndex = 0,
-                    AdapterLuid = 0,
-                    AdapterAlias = string.Empty,
-                    Reason = "Clash Verge 配置已关闭 TUN"
-                };
-            }
-
-            // Skip redundant adapter/route queries on intermediate 30ms process-guard ticks (kernel callbacks still wake immediately)
-            if (!checkAdapter && previous.ConfigEnabled)
-            {
-                return previous;
-            }
-
-            uint tunIfIndex;
-            ulong tunIfLuid;
-            string tunAlias;
-            bool adapterUp = TryCheckCachedTunAdapter(_lastKnownTunIfIndex, customDevice, out tunIfIndex, out tunIfLuid, out tunAlias) ||
-                             FindActiveTunAdapter(customDevice, out tunIfIndex, out tunIfLuid, out tunAlias);
-
-            bool hasRoute = true;
-            if (adapterUp && autoRoute)
-            {
-                hasRoute = HasDefaultRouteOnInterface(tunIfIndex);
-            }
-
-            bool isActive = adapterUp && (!autoRoute || hasRoute);
-            string reason;
-            if (isActive)
-            {
-                if (!string.Equals(_cachedTunOkAlias, tunAlias, StringComparison.Ordinal))
-                {
-                    _cachedTunOkAlias = tunAlias;
-                    _cachedTunOkReason = "TUN 正常 (" + tunAlias + ")";
-                }
-                reason = _cachedTunOkReason;
-            }
-            else if (!adapterUp)
-            {
-                reason = "TUN 虚拟网卡未启动";
-            }
-            else
-            {
-                reason = "TUN 默认路由已断开";
-            }
-
-            return new TunStatus
-            {
-                IsTunActive = isActive,
-                ConfigEnabled = true,
-                AdapterUp = adapterUp,
-                HasDefaultRoute = hasRoute,
-                AutoRouteRequired = autoRoute,
-                AdapterIndex = tunIfIndex,
-                AdapterLuid = tunIfLuid,
-                AdapterAlias = tunAlias ?? string.Empty,
-                Reason = reason
-            };
-        }
-
-        private bool TryCheckCachedTunAdapter(uint cachedIfIndex, string customDevice, out uint ifIndex, out ulong ifLuid, out string alias)
-        {
-            ifIndex = 0;
-            ifLuid = 0;
-            alias = string.Empty;
-            if (cachedIfIndex == 0 || _ifRowBuffer == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            // Zero reusable MIB_IF_ROW2 buffer (no heap alloc/free per check) and set InterfaceIndex
-            Marshal.Copy(ZeroIfRowTemplate, 0, _ifRowBuffer, IF_ROW_SIZE);
-            Marshal.WriteInt32(_ifRowBuffer, IF_ROW_INDEX_OFFSET, (int)cachedIfIndex);
-
-            if (GetIfEntry2(_ifRowBuffer) != 0)
-            {
-                return false;
-            }
-
-            byte flags = Marshal.ReadByte(_ifRowBuffer, IF_ROW_FLAGS_OFFSET);
-            if ((flags & (IF_ROW_FLAG_FILTER | IF_ROW_FLAG_PAUSED)) != 0)
-            {
-                return false;
-            }
-
-            int operStatus = Marshal.ReadInt32(_ifRowBuffer, IF_ROW_OPER_STATUS_OFFSET);
-            int mediaState = Marshal.ReadInt32(_ifRowBuffer, IF_ROW_MEDIA_STATE_OFFSET);
-            if (operStatus != 1 || mediaState != 1)
-            {
-                return false;
-            }
-
-            string rowAlias = Marshal.PtrToStringUni(IntPtr.Add(_ifRowBuffer, IF_ROW_ALIAS_OFFSET)) ?? string.Empty;
-            string rowDesc = Marshal.PtrToStringUni(IntPtr.Add(_ifRowBuffer, IF_ROW_DESC_OFFSET)) ?? string.Empty;
-            if (!IsClashTunAdapter(rowAlias, rowDesc, customDevice))
-            {
-                return false;
-            }
-
-            ifIndex = cachedIfIndex;
-            ifLuid = unchecked((ulong)Marshal.ReadInt64(_ifRowBuffer, IF_ROW_LUID_OFFSET));
-            alias = rowAlias;
-            return true;
-        }
-
-        private static bool FindActiveTunAdapter(string customDevice, out uint ifIndex, out ulong ifLuid, out string alias)
-        {
-            ifIndex = 0;
-            ifLuid = 0;
-            alias = string.Empty;
-
-            IntPtr pTable;
-            if (GetIfTable2Ex(MibIfTableNormal, out pTable) != 0 || pTable == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            try
-            {
-                uint count = (uint)Marshal.ReadInt32(pTable, 0);
-                IntPtr rowBase = IntPtr.Add(pTable, IF_TABLE_ENTRIES_OFFSET);
-
-                for (int i = 0; i < count; i++)
-                {
-                    IntPtr row = IntPtr.Add(rowBase, i * IF_ROW_SIZE);
-
-                    // Skip NDIS lightweight filter pseudo-interfaces (0x02) and paused interfaces (0x20)
-                    byte flags = Marshal.ReadByte(row, IF_ROW_FLAGS_OFFSET);
-                    if ((flags & (IF_ROW_FLAG_FILTER | IF_ROW_FLAG_PAUSED)) != 0)
-                    {
-                        continue;
-                    }
-
-                    // IfOperStatusUp = 1, MediaConnectStateConnected = 1
-                    int operStatus = Marshal.ReadInt32(row, IF_ROW_OPER_STATUS_OFFSET);
-                    if (operStatus != 1)
-                    {
-                        continue;
-                    }
-
-                    int mediaState = Marshal.ReadInt32(row, IF_ROW_MEDIA_STATE_OFFSET);
-                    if (mediaState != 1)
-                    {
-                        continue;
-                    }
-
-                    string rowAlias = Marshal.PtrToStringUni(IntPtr.Add(row, IF_ROW_ALIAS_OFFSET)) ?? string.Empty;
-                    string rowDesc = Marshal.PtrToStringUni(IntPtr.Add(row, IF_ROW_DESC_OFFSET)) ?? string.Empty;
-
-                    if (IsClashTunAdapter(rowAlias, rowDesc, customDevice))
-                    {
-                        ifIndex = (uint)Marshal.ReadInt32(row, IF_ROW_INDEX_OFFSET);
-                        ifLuid = unchecked((ulong)Marshal.ReadInt64(row, IF_ROW_LUID_OFFSET));
-                        alias = rowAlias;
-                        return true;
-                    }
-                }
-            }
-            finally
-            {
-                FreeMibTable(pTable);
-            }
-
-            return false;
-        }
-
-        private static bool IsClashTunAdapter(string alias, string desc, string customDevice)
-        {
-            if (!string.IsNullOrEmpty(customDevice))
-            {
-                if (MatchesAdapterName(alias, customDevice) ||
-                    desc.IndexOf(customDevice + " Tunnel", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return true;
-                }
-            }
-
-            if (MatchesAdapterName(alias, "Meta") ||
-                MatchesAdapterName(alias, "Mihomo") ||
-                MatchesAdapterName(alias, "Clash") ||
-                MatchesAdapterName(alias, "Clash Verge"))
-            {
-                return true;
-            }
-
-            if (desc.IndexOf("Meta Tunnel", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                desc.IndexOf("Mihomo", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                desc.IndexOf("Clash Tunnel", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        private static bool MatchesAdapterName(string alias, string baseName)
-        {
-            if (string.IsNullOrEmpty(alias) || string.IsNullOrEmpty(baseName))
-            {
-                return false;
-            }
-            if (string.Equals(alias, baseName, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-            // Match Windows duplicate Wintun adapter naming such as "Mihomo 2", "Meta 3"
-            if (alias.Length > baseName.Length + 1 &&
-                alias.StartsWith(baseName, StringComparison.OrdinalIgnoreCase) &&
-                alias[baseName.Length] == ' ')
-            {
-                for (int i = baseName.Length + 1; i < alias.Length; i++)
-                {
-                    char c = alias[i];
-                    if (c < '0' || c > '9')
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            return false;
-        }
-
-        private static bool HasDefaultRouteOnInterface(uint targetIfIndex)
-        {
-            if (targetIfIndex == 0)
-            {
-                return false;
-            }
-
-            IntPtr pTable;
-            if (GetIpForwardTable2(AF_INET, out pTable) != 0 || pTable == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            try
-            {
-                uint count = (uint)Marshal.ReadInt32(pTable, 0);
-                IntPtr rowBase = IntPtr.Add(pTable, FWD_TABLE_ENTRIES_OFFSET);
-                bool hasLowerHalf = false;
-                bool hasUpperHalf = false;
-
-                for (int i = 0; i < count; i++)
-                {
-                    IntPtr row = IntPtr.Add(rowBase, i * FWD_ROW_SIZE);
-                    uint ifIdx = (uint)Marshal.ReadInt32(row, FWD_ROW_IFINDEX_OFFSET);
-                    if (ifIdx != targetIfIndex)
-                    {
-                        continue;
-                    }
-
-                    ushort family = (ushort)Marshal.ReadInt16(row, FWD_ROW_DEST_FAMILY_OFFSET);
-                    if (family != AF_INET)
-                    {
-                        continue;
-                    }
-
-                    byte prefixLen = Marshal.ReadByte(row, FWD_ROW_PREFIXLEN_OFFSET);
-                    if (prefixLen == 0)
-                    {
-                        if (Marshal.ReadInt32(row, FWD_ROW_DEST_ADDR_OFFSET) == 0)
-                        {
-                            return true; // 0.0.0.0/0 covers full IPv4 space
-                        }
-                    }
-                    else if (prefixLen == 1)
-                    {
-                        byte firstOctet = Marshal.ReadByte(row, FWD_ROW_DEST_ADDR_OFFSET);
-                        if (firstOctet == 0)
-                        {
-                            hasLowerHalf = true; // 0.0.0.0/1
-                        }
-                        else if (firstOctet == 128)
-                        {
-                            hasUpperHalf = true; // 128.0.0.0/1
-                        }
-
-                        if (hasLowerHalf && hasUpperHalf)
-                        {
-                            return true; // Both /1 halves present => full IPv4 space covered
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                FreeMibTable(pTable);
-            }
-
-            return false;
-        }
-
-        private bool ReadVergeYamlSafe(bool force)
-        {
-            bool exists;
-            long writeTicks;
-            long length;
-            GetFileStat(_vergeYamlPath, out exists, out writeTicks, out length);
-
-            if (!force && _vergeStatValid &&
-                exists == _vergeLastExists &&
-                writeTicks == _vergeLastWriteTicks &&
-                length == _vergeLastLength)
-            {
-                return false;
-            }
-
-            if (!exists)
-            {
-                _vergeStatValid = true;
-                _vergeLastExists = false;
-                _vergeLastWriteTicks = 0;
-                _vergeLastLength = 0;
-                bool changed = _vergeEnableTun.HasValue;
-                _vergeEnableTun = null;
-                return changed;
-            }
-
-            string content = ReadAllTextRetry(_vergeYamlPath);
-            if (string.IsNullOrEmpty(content))
-            {
-                return false; // Keep previous value & stat during transient atomic write
-            }
-
-            // Re-stat after successful read so cache reflects the read file
-            GetFileStat(_vergeYamlPath, out exists, out writeTicks, out length);
-            _vergeStatValid = true;
-            _vergeLastExists = exists;
-            _vergeLastWriteTicks = writeTicks;
-            _vergeLastLength = length;
-
-            bool? foundEnable = null;
-            using (StringReader sr = new StringReader(content))
-            {
-                string line;
-                while ((line = sr.ReadLine()) != null)
-                {
-                    if (CountLeadingSpaces(line) != 0)
-                    {
-                        continue;
-                    }
-                    string trimmed = line.Trim();
-                    if (trimmed.StartsWith("enable_tun_mode:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string val = StripYamlComment(trimmed.Substring("enable_tun_mode:".Length)).Trim().Trim('\'', '"');
-                        bool parsed;
-                        if (bool.TryParse(val, out parsed))
-                        {
-                            foundEnable = parsed;
-                        }
-                        break;
-                    }
-                }
-            }
-
-            bool valueChanged = (_vergeEnableTun != foundEnable);
-            _vergeEnableTun = foundEnable;
-            return valueChanged;
-        }
-
         private bool ReadClashYamlSafe(bool force)
         {
             bool exists;
@@ -11190,16 +10522,12 @@ namespace TunGuard
                 _clashLastExists = false;
                 _clashLastWriteTicks = 0;
                 _clashLastLength = 0;
-                bool changed = (!_clashAutoRoute ||
-                                _customTunDevice != null ||
-                                _clashExternalController != null ||
+                bool changed = (_clashExternalController != null ||
                                 _clashExternalPipe != null ||
                                 _clashSecret != null ||
                                 _clashMixedPort != 0 ||
                                 _clashHttpPort != 0 ||
                                 _clashSocksPort != 0);
-                _clashAutoRoute = true;
-                _customTunDevice = null;
                 _clashExternalController = null;
                 _clashExternalPipe = null;
                 _clashSecret = null;
@@ -11209,8 +10537,6 @@ namespace TunGuard
                 return changed;
             }
 
-            bool? autoRouteVal;
-            string deviceVal;
             string controllerVal;
             string pipeVal;
             string secretVal;
@@ -11219,8 +10545,6 @@ namespace TunGuard
             ushort socksPortVal;
             if (!TryReadClashYamlHeaderStream(
                 _clashYamlPath,
-                out autoRouteVal,
-                out deviceVal,
                 out controllerVal,
                 out pipeVal,
                 out secretVal,
@@ -11237,20 +10561,12 @@ namespace TunGuard
             _clashLastWriteTicks = writeTicks;
             _clashLastLength = length;
 
-            // Reset to Clash defaults if tun: section or individual keys were removed
-            bool nextAutoRoute = autoRouteVal.HasValue ? autoRouteVal.Value : true;
-            string nextDevice = deviceVal;
-
-            bool valueChanged = (_clashAutoRoute != nextAutoRoute) ||
-                                !string.Equals(_customTunDevice, nextDevice, StringComparison.Ordinal) ||
-                                !string.Equals(_clashExternalController, controllerVal, StringComparison.Ordinal) ||
+            bool valueChanged = !string.Equals(_clashExternalController, controllerVal, StringComparison.Ordinal) ||
                                 !string.Equals(_clashExternalPipe, pipeVal, StringComparison.Ordinal) ||
                                 !string.Equals(_clashSecret, secretVal, StringComparison.Ordinal) ||
                                 _clashMixedPort != mixedPortVal ||
                                 _clashHttpPort != httpPortVal ||
                                 _clashSocksPort != socksPortVal;
-            _clashAutoRoute = nextAutoRoute;
-            _customTunDevice = nextDevice;
             _clashExternalController = controllerVal;
             _clashExternalPipe = pipeVal;
             _clashSecret = secretVal;
@@ -11263,8 +10579,6 @@ namespace TunGuard
         // Stream line-by-line and stop early before massive proxies:/rules: sections
         private static bool TryReadClashYamlHeaderStream(
             string path,
-            out bool? autoRouteVal,
-            out string deviceVal,
             out string controllerVal,
             out string pipeVal,
             out string secretVal,
@@ -11272,8 +10586,6 @@ namespace TunGuard
             out ushort httpPortVal,
             out ushort socksPortVal)
         {
-            autoRouteVal = null;
-            deviceVal = null;
             controllerVal = null;
             pipeVal = null;
             secretVal = null;
@@ -11289,11 +10601,7 @@ namespace TunGuard
                     using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                     {
                         bool anyLine = false;
-                        bool inTun = false;
                         bool seenTun = false;
-                        int tunChildIndent = -1;
-                        bool? parsedAutoRoute = null;
-                        string parsedDevice = null;
                         string parsedController = null;
                         string parsedPipe = null;
                         string parsedSecret = null;
@@ -11319,12 +10627,9 @@ namespace TunGuard
 
                             if (indent == 0)
                             {
-                                inTun = false;
-                                tunChildIndent = -1;
                                 string topKey = StripYamlComment(trimmed).Trim();
                                 if (string.Equals(topKey, "tun:", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    inTun = true;
                                     seenTun = true;
                                 }
                                 else if (string.Equals(topKey, "rules:", StringComparison.OrdinalIgnoreCase) ||
@@ -11384,44 +10689,10 @@ namespace TunGuard
                                 }
                                 continue;
                             }
-
-                            if (!inTun)
-                            {
-                                continue;
-                            }
-
-                            if (tunChildIndent < 0)
-                            {
-                                tunChildIndent = indent;
-                            }
-                            else if (indent != tunChildIndent)
-                            {
-                                continue;
-                            }
-
-                            if (trimmed.StartsWith("auto-route:", StringComparison.OrdinalIgnoreCase))
-                            {
-                                bool b;
-                                string raw = StripYamlComment(trimmed.Substring("auto-route:".Length)).Trim().Trim('\'', '"');
-                                if (bool.TryParse(raw, out b))
-                                {
-                                    parsedAutoRoute = b;
-                                }
-                            }
-                            else if (trimmed.StartsWith("device:", StringComparison.OrdinalIgnoreCase))
-                            {
-                                string dev = StripYamlComment(trimmed.Substring("device:".Length)).Trim().Trim('\'', '"');
-                                if (!string.IsNullOrEmpty(dev))
-                                {
-                                    parsedDevice = dev;
-                                }
-                            }
                         }
 
                         if (anyLine)
                         {
-                            autoRouteVal = parsedAutoRoute;
-                            deviceVal = parsedDevice;
                             controllerVal = parsedController;
                             pipeVal = parsedPipe;
                             secretVal = parsedSecret;
@@ -11774,18 +11045,6 @@ namespace TunGuard
 
             DisposeConfigWatcher();
 
-            if (_ifaceNotifyHandle != IntPtr.Zero)
-            {
-                CancelMibChangeNotify2(_ifaceNotifyHandle);
-                _ifaceNotifyHandle = IntPtr.Zero;
-            }
-
-            if (_routeNotifyHandle != IntPtr.Zero)
-            {
-                CancelMibChangeNotify2(_routeNotifyHandle);
-                _routeNotifyHandle = IntPtr.Zero;
-            }
-
             bool watchdogExited = true;
             if (_watchdogThread != null && _watchdogThread.IsAlive)
             {
@@ -11800,18 +11059,14 @@ namespace TunGuard
                 _mihomoClient.Dispose();
                 _stopEvent.Dispose();
                 _wakeEvent.Dispose();
-                if (_ifRowBuffer != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(_ifRowBuffer);
-                    _ifRowBuffer = IntPtr.Zero;
-                }
             }
         }
     }
 
     internal static class StartupManager
     {
-        public const string TaskName = "ClashTunGuard";
+        public const string TaskName = "ProxyGuard";
+        private const string LegacyTaskName = "ClashTunGuard";
         private const int TASK_CREATE_OR_UPDATE = 6;
         private const int TASK_LOGON_INTERACTIVE_TOKEN = 3;
         private const int HRESULT_FILE_NOT_FOUND = unchecked((int)0x80070002);
@@ -11870,7 +11125,12 @@ namespace TunGuard
                             TASK_LOGON_INTERACTIVE_TOKEN,
                             Type.Missing
                         });
-                    return registeredTask != null;
+                    if (registeredTask == null)
+                    {
+                        return false;
+                    }
+                    TryDeleteLegacyTask(rootFolder);
+                    return true;
                 }
                 else
                 {
@@ -11899,6 +11159,23 @@ namespace TunGuard
                 ReleaseComQuietly(registeredTask);
                 ReleaseComQuietly(rootFolder);
                 ReleaseComQuietly(service);
+            }
+        }
+
+        private static void TryDeleteLegacyTask(object rootFolder)
+        {
+            try
+            {
+                rootFolder.GetType().InvokeMember(
+                    "DeleteTask",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    rootFolder,
+                    new object[] { LegacyTaskName, 0 });
+            }
+            catch
+            {
+                // Legacy task may not exist; ignore.
             }
         }
 
@@ -12018,7 +11295,7 @@ namespace TunGuard
 @"<?xml version=""1.0"" encoding=""UTF-16""?>
 <Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
   <RegistrationInfo>
-    <Description>Monitor Clash Verge TUN mode and node rules for Antigravity, ChatGPT and Claude Desktop.</Description>
+    <Description>Clash node guard (WFP kernel enforcement) and Antigravity proxy manager.</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -12132,13 +11409,13 @@ namespace TunGuard
                     g.DrawPolygon(pen, shield);
                 }
 
-                // Crisp white 'T' glyph in center
+                // Crisp white 'P' glyph in center
                 using (Pen glyphPen = new Pen(Color.White, 3.0f))
                 {
                     glyphPen.StartCap = LineCap.Round;
                     glyphPen.EndCap = LineCap.Round;
-                    g.DrawLine(glyphPen, 10.5f, 11f, 21.5f, 11f);
-                    g.DrawLine(glyphPen, 16f, 11f, 16f, 22f);
+                    g.DrawLine(glyphPen, 13.5f, 10.5f, 13.5f, 22.5f);
+                    g.DrawArc(glyphPen, 12.0f, 10.5f, 9.5f, 8.0f, -90f, 180f);
                 }
 
                 IntPtr hIcon = bmp.GetHicon();
@@ -12349,13 +11626,13 @@ namespace TunGuard
     internal static class AppUpdater
     {
         public const string RepoOwner = "wdnmd123-zzz";
-        public const string RepoName = "TunGuard";
+        public const string RepoName = "ProxyGuard";
         public const string RepoUrl = "https://github.com/wdnmd123-zzz/TunGuard";
         public const string ReleasesUrl = "https://github.com/wdnmd123-zzz/TunGuard/releases";
 
         private const string LatestReleaseApiUrl = "https://api.github.com/repos/wdnmd123-zzz/TunGuard/releases/latest";
         private const string LatestReleaseWebUrl = "https://github.com/wdnmd123-zzz/TunGuard/releases/latest";
-        private const string ReleaseAssetExeName = "TunGuard.exe";
+        private const string ReleaseAssetExeName = "ProxyGuard.exe";
         private const string ReleaseAssetChecksumName = "SHA256SUMS.txt";
         private const int ApiTimeoutMs = 10000;
         private const int DownloadTimeoutMs = 20000;
@@ -12762,7 +12039,7 @@ namespace TunGuard
             }
             catch (Exception ex)
             {
-                // Roll back so the user is never left without TunGuard.exe
+                // Roll back so the user is never left without ProxyGuard.exe
                 try
                 {
                     if (!File.Exists(currentExePath) && File.Exists(backupPath))
@@ -12890,7 +12167,7 @@ namespace TunGuard
                 {
                     break;
                 }
-                if (line.StartsWith("## TunGuard", StringComparison.OrdinalIgnoreCase) ||
+                if (line.StartsWith("## ProxyGuard", StringComparison.OrdinalIgnoreCase) ||
                     line.StartsWith("### 变更内容", StringComparison.OrdinalIgnoreCase) ||
                     line.StartsWith("Windows x64 独立可执行文件", StringComparison.OrdinalIgnoreCase))
                 {
@@ -13307,7 +12584,7 @@ namespace TunGuard
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.UserAgent = "TunGuard/" + GetCurrentVersionText();
+            req.UserAgent = "ProxyGuard/" + GetCurrentVersionText();
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.AllowAutoRedirect = allowAutoRedirect;
@@ -14069,6 +13346,36 @@ namespace TunGuard
         }
     }
 
+    /// <summary>Lightweight double-buffered panel used for overlapping panel hosts.</summary>
+    internal class IosBufferedPanel : Panel
+    {
+        public IosBufferedPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+        }
+    }
+
+    /// <summary>Double-buffered TableLayoutPanel to avoid per-cell flicker during layout swaps.</summary>
+    internal class IosBufferedTableLayoutPanel : TableLayoutPanel
+    {
+        public IosBufferedTableLayoutPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+        }
+    }
+
+    /// <summary>Double-buffered FlowLayoutPanel.</summary>
+    internal class IosBufferedFlowLayoutPanel : FlowLayoutPanel
+    {
+        public IosBufferedFlowLayoutPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+        }
+    }
+
     internal sealed class IosCardLayoutPanel : TableLayoutPanel
     {
         private Color _outerBackColor = IosTheme.CanvasBg;
@@ -14077,6 +13384,7 @@ namespace TunGuard
         private int _cornerRadius = 12;
         private bool _drawSoftShadow = true;
         private int[] _dividerAfterRows;
+        private int[] _dividerYCache;
 
         public IosCardLayoutPanel()
         {
@@ -14118,11 +13426,115 @@ namespace TunGuard
         public int[] DividerAfterRows
         {
             get { return _dividerAfterRows; }
-            set { _dividerAfterRows = value; Invalidate(); }
+            set { _dividerAfterRows = value; _dividerYCache = null; Invalidate(); }
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            // Row heights (and therefore divider positions) may have changed.
+            _dividerYCache = null;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            _dividerYCache = null;
+        }
+
+        /// <summary>
+        /// Returns the absolute Y positions of the visible divider lines, cached per layout so
+        /// repeated child-transparent background paints do not call GetRowHeights() each time.
+        /// </summary>
+        private int[] GetDividerYs()
+        {
+            if (_dividerYCache != null)
+            {
+                return _dividerYCache;
+            }
+            _dividerYCache = new int[0];
+            if (_dividerAfterRows == null || _dividerAfterRows.Length == 0)
+            {
+                return _dividerYCache;
+            }
+            int[] heights = GetRowHeights();
+            if (heights == null || heights.Length == 0)
+            {
+                return _dividerYCache;
+            }
+            List<int> ys = new List<int>(_dividerAfterRows.Length);
+            for (int i = 0; i < _dividerAfterRows.Length; i++)
+            {
+                int targetRow = _dividerAfterRows[i];
+                if (targetRow < 0 || targetRow >= heights.Length - 1)
+                {
+                    continue;
+                }
+                if (heights[targetRow] <= 0)
+                {
+                    continue;
+                }
+                bool hasVisibleBelow = false;
+                for (int r = targetRow + 1; r < heights.Length; r++)
+                {
+                    if (heights[r] > 0)
+                    {
+                        hasVisibleBelow = true;
+                        break;
+                    }
+                }
+                if (!hasVisibleBelow)
+                {
+                    continue;
+                }
+                int y = Padding.Top;
+                for (int r = 0; r <= targetRow; r++)
+                {
+                    y += heights[r];
+                }
+                if (y > 4 && y < Height - 4)
+                {
+                    ys.Add(y);
+                }
+            }
+            _dividerYCache = ys.ToArray();
+            return _dividerYCache;
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
+            // Fast path: when the clip rectangle lies strictly inside the rounded card's
+            // opaque interior and does not touch any divider line, a plain rectangle fill
+            // is visually identical to the full antialiased path/border/shadow render.
+            // WinForms invokes OnPaintBackground once per transparent child control, so this
+            // shortcut removes a large volume of repeated GraphicsPath / GetRowHeights work.
+            Rectangle clip = e.ClipRectangle;
+            if (clip.Width > 0 && clip.Height > 0 &&
+                clip.Left >= _cornerRadius + 2 &&
+                clip.Top >= _cornerRadius + 2 &&
+                clip.Right <= Width - _cornerRadius - 3 &&
+                clip.Bottom <= Height - _cornerRadius - 3)
+            {
+                bool touchesDivider = false;
+                int[] dividerYs = GetDividerYs();
+                for (int i = 0; i < dividerYs.Length; i++)
+                {
+                    if (clip.Top <= dividerYs[i] + 2 && clip.Bottom >= dividerYs[i] - 2)
+                    {
+                        touchesDivider = true;
+                        break;
+                    }
+                }
+                if (!touchesDivider)
+                {
+                    using (SolidBrush fastBrush = new SolidBrush(_cardBackColor))
+                    {
+                        e.Graphics.FillRectangle(fastBrush, clip);
+                    }
+                    return;
+                }
+            }
+
             Graphics g = e.Graphics;
             g.Clear(_outerBackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -15563,6 +14975,18 @@ namespace TunGuard
             }
         }
 
+        public bool UseSystemPasswordChar
+        {
+            get { return _inner.UseSystemPasswordChar; }
+            set { _inner.UseSystemPasswordChar = value; }
+        }
+
+        public char PasswordChar
+        {
+            get { return _inner.PasswordChar; }
+            set { _inner.PasswordChar = value; }
+        }
+
         public Color SurfaceColor
         {
             get { return _surfaceColor; }
@@ -15969,6 +15393,8 @@ namespace TunGuard
             private string _emptyText = string.Empty;
             private Font _badgeFont;
             private Font _metaFont;
+            // Cached widest item (in px). -1 means "must be recomputed on next use".
+            private int _cachedMaxItemWidth = -1;
 
             public InnerIosListBox()
             {
@@ -16001,6 +15427,7 @@ namespace TunGuard
             {
                 base.OnFontChanged(e);
                 DisposeSubFonts();
+                _cachedMaxItemWidth = -1;
                 int scaledItemH = Math.Max(27, Font.Height + 11);
                 if (ItemHeight != scaledItemH)
                 {
@@ -16288,13 +15715,27 @@ namespace TunGuard
             protected override void OnSizeChanged(EventArgs e)
             {
                 base.OnSizeChanged(e);
-                RecalculateHorizontalExtent();
+                // Size changes (e.g. the preview banner showing/hiding) must be O(1): reuse
+                // the cached max item width and only measure once when the cache is stale.
+                if (ClientSize.Width <= 20)
+                {
+                    return;
+                }
+                if (_cachedMaxItemWidth < 0)
+                {
+                    RecalculateHorizontalExtent();
+                }
+                else
+                {
+                    ApplyHorizontalExtent(_cachedMaxItemWidth);
+                }
             }
 
             public void RecalculateHorizontalExtent()
             {
                 if (ClientSize.Width <= 20)
                 {
+                    _cachedMaxItemWidth = -1;
                     return;
                 }
                 int maxW = 0;
@@ -16305,6 +15746,16 @@ namespace TunGuard
                     if (s.Length == 0) continue;
                     int w = TextRenderer.MeasureText(s, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width + 14;
                     if (w > maxW) maxW = w;
+                }
+                _cachedMaxItemWidth = maxW;
+                ApplyHorizontalExtent(maxW);
+            }
+
+            private void ApplyHorizontalExtent(int maxW)
+            {
+                if (ClientSize.Width <= 20)
+                {
+                    return;
                 }
                 int target = maxW > ClientSize.Width ? maxW : 0;
                 if (HorizontalExtent != target)
@@ -16990,7 +16441,7 @@ namespace TunGuard
 
             _lblSubtitle = new Label
             {
-                Text = "TunGuard 实时防护",
+                Text = "ProxyGuard 实时防护",
                 AutoSize = true,
                 Font = _subTitleFont,
                 ForeColor = IosTheme.TextTertiary,
@@ -17320,7 +16771,7 @@ namespace TunGuard
             _accentSoftColor = payload.IsSevere ? IosTheme.RedSoft : IosTheme.OrangeSoft;
             _btnAck.CustomBackColor = _accentColor;
             _lblReasonVal.ForeColor = payload.IsSevere ? IosTheme.RedText : IosTheme.OrangeText;
-            _lblSubtitle.Text = payload.IsSevere ? "TunGuard 实时拦截防护" : "TunGuard 权限提示";
+            _lblSubtitle.Text = payload.IsSevere ? "ProxyGuard 实时拦截防护" : "ProxyGuard 权限提示";
 
             if (payload.IsKillEvent)
             {
@@ -17331,7 +16782,7 @@ namespace TunGuard
                 _burstKilledTotal = 0;
             }
 
-            _lblTitle.Text = payload.Title ?? "TunGuard 拦截提示";
+            _lblTitle.Text = payload.Title ?? "ProxyGuard 拦截提示";
             _lblReasonVal.Text = string.IsNullOrEmpty(payload.Reason) ? "当前状态不满足放行条件" : payload.Reason;
 
             bool hasChain = !string.IsNullOrEmpty(payload.ActiveChain);
@@ -17487,7 +16938,7 @@ namespace TunGuard
         {
             _onChangeLogDir = onChangeLogDir;
 
-            Text = "运行日志 - TunGuard";
+            Text = "运行日志 - ProxyGuard";
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = IosTheme.CanvasBg;
             ForeColor = IosTheme.TextPrimary;
@@ -18210,7 +17661,7 @@ namespace TunGuard
         {
             using (FolderBrowserDialog dlg = new FolderBrowserDialog())
             {
-                dlg.Description = "请选择 TunGuard 日志文件的存放目录";
+                dlg.Description = "请选择 ProxyGuard 日志文件的存放目录";
                 dlg.ShowNewFolderButton = true;
                 string cur = AppLogger.EffectiveLogDirectory;
                 if (Directory.Exists(cur))
@@ -18443,7 +17894,7 @@ namespace TunGuard
             _workingPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             NodeGuardConfig.CopyNormalizedAppPathMap(initialCustomPaths, _workingPaths);
 
-            Text = "受控应用路径管理 - TunGuard";
+            Text = "受控应用路径管理 - ProxyGuard";
             StartPosition = FormStartPosition.CenterParent;
             BackColor = IosTheme.CanvasBg;
             ForeColor = IosTheme.TextPrimary;
@@ -18963,13 +18414,10 @@ namespace TunGuard
         }
     }
 
-    internal sealed class NodeSettingsForm : Form
+    internal sealed class ControlPanelForm : Form
     {
         private const string AutoGroupLabel = "(自动跟踪默认出口组)";
         private const int MinTransferVisibleRows = 3;
-        private const string GlobalDnsGuardIntro =
-            "在 WFP 内核层全局阻断系统 dnscache 等所有进程经非 TUN 网卡（物理 Wi-Fi / 有线网卡）发出的 UDP/TCP 53 端口 DNS 查询（包含 IPv4 与 IPv6），仅自动放行 Loopback、当前 TUN 虚拟网卡与 Mihomo 内核自身的 53 端口查询；仅建议在 Clash TUN 已开启 DNS 劫持（dns-hijack）时启用。";
-
         private sealed class ProfileFilterItem
         {
             public string ProfileUid; // null => all profiles
@@ -18996,7 +18444,7 @@ namespace TunGuard
 
         private readonly string _configPath;
         private readonly Func<ClashCatalogData> _catalogProvider;
-        private readonly Func<TunStatus> _statusProvider;
+        private readonly Func<GuardStatus> _statusProvider;
         private readonly Func<bool, AppPathDiagnostics> _pathDiagnosticsProvider;
         private readonly Action _onOpenLogViewer;
         private readonly Action<string> _onThemeModeChanged;
@@ -19011,9 +18459,9 @@ namespace TunGuard
         private readonly Font _badgeFont;
         private readonly Font _primaryBtnFont;
         private readonly System.Windows.Forms.Timer _searchDebounceTimer;
-        private readonly TableLayoutPanel _root;
+        private readonly IosBufferedTableLayoutPanel _root;
         private readonly IosScrollHostPanel _scrollHost;
-        private readonly TableLayoutPanel _cardsPanel;
+        private readonly IosBufferedTableLayoutPanel _cardsPanel;
         private readonly IosCardLayoutPanel _targetAppsPanel;
         private readonly Label _lblTargetApps;
         private readonly FlowLayoutPanel _targetAppsFlow;
@@ -19029,7 +18477,6 @@ namespace TunGuard
         private readonly FlowLayoutPanel _wfpFlow;
         private readonly IosToggleSwitch _chkWfpEnabled;
         private readonly IosToggleSwitch _chkWfpKillOnBlock;
-        private readonly IosToggleSwitch _chkWfpBlockNonTunDns;
         private readonly IosCardLayoutPanel _alertLogPanel;
         private readonly Label _lblAlertHeader;
         private readonly TableLayoutPanel _alertTopRow;
@@ -19089,8 +18536,8 @@ namespace TunGuard
         private readonly IosButton _btnAddCustom;
 
         private readonly IosStatusBanner _previewBanner;
-        private readonly TableLayoutPanel _footerPanel;
-        private readonly FlowLayoutPanel _footerRight;
+        private readonly IosBufferedTableLayoutPanel _footerPanel;
+        private readonly IosBufferedFlowLayoutPanel _footerRight;
         private readonly GitHubIconButton _btnGitHub;
         private readonly IosPillBadge _lblVersion;
         private readonly IosButton _btnCheckUpdate;
@@ -19098,6 +18545,18 @@ namespace TunGuard
         private readonly Label _lblUpdateStatus;
         private readonly IosButton _btnSave;
         private readonly IosButton _btnCancel;
+        private readonly IosBufferedFlowLayoutPanel _navBar;
+        private readonly IosSegmentedControl _navTabs;
+        private readonly IosBufferedPanel _contentHost;
+        private readonly AntigravityPanel _agpPanel;
+        private readonly Func<NodeGuardConfig> _configProvider;
+        private readonly Action<NodeGuardConfig> _onApplyNodeConfig;
+        private readonly Action<int> _onAntigravityProxyPortChanged;
+        private int _activeTab;
+        private bool _tabInitialized;
+        private bool _allowClose;
+        private int _redrawFreezeDepth;
+        private bool _redrawFrozen;
 
         private readonly HashSet<string> _selectedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _selectedOrder = new List<string>();
@@ -19117,7 +18576,6 @@ namespace TunGuard
         private bool _suppressAppToggleEvents;
         private bool _suppressNodeToggleEvents;
         private bool _suppressThemeEvents;
-        private bool _dnsGuardConfirmed;
         private bool _updatingScrollLayout;
         private IosStatusTone _updateStatusTone = IosStatusTone.Neutral;
         private string _draftLogDirectory = string.Empty;
@@ -19125,16 +18583,84 @@ namespace TunGuard
 
         public NodeGuardConfig ResultConfig { get; private set; }
 
-        public NodeSettingsForm(
+        private const int WS_EX_COMPOSITED = 0x02000000;
+        private const int WM_SETREDRAW = 0x000B;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_ERASE = 0x0004;
+        private const uint RDW_FRAME = 0x0010;
+        private const uint RDW_ALLCHILDREN = 0x0080;
+        private const uint RDW_UPDATENOW = 0x0100;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                // Composite the whole child-control tree into one off-screen buffer and
+                // present it as a single frame, eliminating per-control incremental paint.
+                cp.ExStyle |= WS_EX_COMPOSITED;
+                return cp;
+            }
+        }
+
+        /// <summary>
+        /// Freezes repainting of the whole form (nested-safe). Pair with <see cref="EndRedrawFreeze"/>.
+        /// </summary>
+        private void BeginRedrawFreeze()
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+            if (_redrawFreezeDepth == 0 && IsHandleCreated)
+            {
+                SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                _redrawFrozen = true;
+            }
+            _redrawFreezeDepth++;
+        }
+
+        /// <summary>
+        /// Restores repainting and forces a single synchronous redraw of the whole child tree.
+        /// </summary>
+        private void EndRedrawFreeze()
+        {
+            if (_redrawFreezeDepth <= 0)
+            {
+                return;
+            }
+            _redrawFreezeDepth--;
+            if (_redrawFreezeDepth == 0 && _redrawFrozen && !IsDisposed && IsHandleCreated)
+            {
+                _redrawFrozen = false;
+                SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                RedrawWindow(
+                    Handle,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
+        }
+
+        public ControlPanelForm(
             NodeGuardConfig initialConfig,
             string configPath,
             Func<ClashCatalogData> catalogProvider,
-            Func<TunStatus> statusProvider,
+            Func<GuardStatus> statusProvider,
             Func<bool, AppPathDiagnostics> pathDiagnosticsProvider,
             Action onOpenLogViewer,
             Action<string> onThemeModeChanged,
             ApplyUpdateCallback onApplyUpdate,
-            Icon windowIcon)
+            Icon windowIcon,
+            Func<NodeGuardConfig> configProvider,
+            Action<NodeGuardConfig> onApplyNodeConfig,
+            Action<int> onAntigravityProxyPortChanged)
         {
             _configPath = configPath;
             _catalogProvider = catalogProvider;
@@ -19143,6 +18669,9 @@ namespace TunGuard
             _onOpenLogViewer = onOpenLogViewer;
             _onThemeModeChanged = onThemeModeChanged;
             _onApplyUpdate = onApplyUpdate;
+            _configProvider = configProvider;
+            _onApplyNodeConfig = onApplyNodeConfig;
+            _onAntigravityProxyPortChanged = onAntigravityProxyPortChanged;
             _toolTip = new ToolTip();
             _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 80 };
             _searchDebounceTimer.Tick += (s, e) =>
@@ -19157,14 +18686,14 @@ namespace TunGuard
             NodeGuardConfig.CopyNormalizedAppPathMap(cfg.CustomAppPaths, _draftCustomAppPaths);
             _draftLogDirectory = cfg.LogDirectory ?? string.Empty;
             _draftThemeMode = IosTheme.NormalizeThemeMode(cfg.ThemeMode);
-            _dnsGuardConfirmed = cfg.WfpEnabled && cfg.WfpBlockNonTunDns;
             for (int i = 0; i < cfg.AllowedNodes.Count; i++)
             {
                 AddSelectionInternal(cfg.AllowedNodes[i]);
             }
 
-            Text = "控制面板 - TunGuard";
+            Text = "控制面板 - ProxyGuard";
             StartPosition = FormStartPosition.CenterScreen;
+            DoubleBuffered = true;
             BackColor = IosTheme.CanvasBg;
             ForeColor = IosTheme.TextPrimary;
             Font = IosTheme.CreateFont(9f, FontStyle.Regular);
@@ -19177,25 +18706,26 @@ namespace TunGuard
             ClientSize = new Size(940, 880);
             MinimumSize = new Size(840, 620);
             MaximizeBox = true;
-            MinimizeBox = false;
+            MinimizeBox = true;
             if (windowIcon != null)
             {
                 Icon = windowIcon;
             }
             HandleCreated += (s, e) => IosTheme.ApplyWindowChrome(this, IosTheme.CanvasBg, true);
 
-            _root = new TableLayoutPanel
+            _root = new IosBufferedTableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 3,
+                RowCount = 4,
                 BackColor = IosTheme.CanvasBg,
                 Padding = new Padding(16, 10, 16, 12)
             };
             _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 0: Scrollable cards host
-            _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 1: Live preview banner
-            _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 2: Footer bar
+            _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 0: Top navigation tabs
+            _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 1: Panel content host
+            _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 2: Live preview banner
+            _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 3: Footer bar
 
             _scrollHost = new IosScrollHostPanel
             {
@@ -19205,7 +18735,7 @@ namespace TunGuard
             };
             _scrollHost.SizeChanged += (s, e) => UpdateTransferMinHeightsAndLayout();
 
-            _cardsPanel = new TableLayoutPanel
+            _cardsPanel = new IosBufferedTableLayoutPanel
             {
                 Location = new Point(0, 0),
                 ColumnCount = 1,
@@ -19385,7 +18915,7 @@ namespace TunGuard
                 Checked = cfg.WfpEnabled,
                 Margin = new Padding(0, 0, 18, 0)
             };
-            _toolTip.SetToolTip(_chkWfpEnabled, "通过 Windows Filtering Platform 在内核层常驻规则：仅允许受控应用走 TUN 与 Loopback，TUN 掉线瞬间零窗口丢包；使用 DYNAMIC 动态会话，退出自动清理绝不锁死网络（需管理员权限）。");
+            _toolTip.SetToolTip(_chkWfpEnabled, "通过 Windows Filtering Platform 在内核层原子提交规则：节点不合规时阻断受控应用的全部出站流量与本地代理端口，节点合规瞬间放行；使用 DYNAMIC 动态会话，退出自动清理绝不锁死网络（需管理员权限）。");
             _chkWfpEnabled.CheckedChanged += OnWfpOptionChanged;
 
             _chkWfpKillOnBlock = new IosToggleSwitch
@@ -19399,21 +18929,8 @@ namespace TunGuard
             _toolTip.SetToolTip(_chkWfpKillOnBlock, "勾选：WFP 内核断网 + 终止进程双重兜底；取消勾选：仅由 WFP 内核断网挂起（保留编辑内容不杀进程，WFP 降级时自动回退强杀）。");
             _chkWfpKillOnBlock.CheckedChanged += OnWfpOptionChanged;
 
-            _chkWfpBlockNonTunDns = new IosToggleSwitch
-            {
-                Text = "全局防 DNS 泄漏 (53 端口)",
-                Compact = true,
-                Checked = cfg.WfpBlockNonTunDns,
-                Enabled = cfg.WfpEnabled,
-                Margin = new Padding(0, 0, 0, 0)
-            };
-            _toolTip.SetToolTip(_chkWfpBlockNonTunDns, GlobalDnsGuardIntro);
-            _chkWfpBlockNonTunDns.ConfirmToggle = OnConfirmToggleGlobalDns;
-            _chkWfpBlockNonTunDns.CheckedChanged += OnWfpOptionChanged;
-
             _wfpFlow.Controls.Add(_chkWfpEnabled);
             _wfpFlow.Controls.Add(_chkWfpKillOnBlock);
-            _wfpFlow.Controls.Add(_chkWfpBlockNonTunDns);
 
             _lblWfpStatus = new IosDotStatusLabel
             {
@@ -19479,13 +18996,13 @@ namespace TunGuard
 
             _chkPopupOnBlock = new IosToggleSwitch
             {
-                Text = "未匹配节点或 TUN 关闭时打开受控软件，在屏幕弹出置顶提示",
+                Text = "节点不匹配时打开受控软件，在屏幕弹出置顶提示",
                 Compact = true,
                 Checked = cfg.PopupOnBlock,
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(0, 2, 10, 0)
             };
-            _toolTip.SetToolTip(_chkPopupOnBlock, "在节点不匹配或 TUN 关闭状态下打开受控应用（或运行中被拦截）时，在屏幕上方弹出醒目的置顶提示卡片，不再仅依赖易被系统屏蔽的托盘气泡。");
+            _toolTip.SetToolTip(_chkPopupOnBlock, "在节点不匹配状态下打开受控应用（或运行中被拦截）时，在屏幕上方弹出醒目的置顶提示卡片，不再仅依赖易被系统屏蔽的托盘气泡。");
 
             _themeFlow = new FlowLayoutPanel
             {
@@ -20080,7 +19597,56 @@ namespace TunGuard
             _nodeCard.Controls.Add(_transfer, 0, 3);
             _cardsPanel.Controls.Add(_nodeCard, 0, 3);
             _scrollHost.Controls.Add(_cardsPanel);
-            _root.Controls.Add(_scrollHost, 0, 0);
+
+            // Top navigation: panel switcher (Node guard / Antigravity Proxy)
+            _navBar = new IosBufferedFlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = IosTheme.CanvasBg,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            _navTabs = new IosSegmentedControl
+            {
+                Segments = new string[] { "节点守护", "Antigravity Proxy" },
+                Width = 300,
+                Height = 30,
+                Margin = new Padding(0)
+            };
+            _navTabs.SelectedIndexChanged += OnNavTabChanged;
+            _navBar.Controls.Add(_navTabs);
+
+            _contentHost = new IosBufferedPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = IosTheme.CanvasBg,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+
+            AntigravityPanelContext agpCtx = new AntigravityPanelContext();
+            agpCtx.ConfigPath = _configPath;
+            agpCtx.InitialClientDir = cfg.AntigravityClientDir;
+            agpCtx.PatchGuardEnabled = cfg.AntigravityPatchGuardEnabled;
+            agpCtx.LoadConfig = _configProvider;
+            agpCtx.OnConfigApplied = _onApplyNodeConfig;
+            agpCtx.OnProxyPortChanged = _onAntigravityProxyPortChanged;
+            agpCtx.OpenLogViewer = _onOpenLogViewer;
+            _agpPanel = new AntigravityPanel(agpCtx);
+            _agpPanel.Dock = DockStyle.Fill;
+            _agpPanel.Margin = new Padding(0);
+            _agpPanel.Visible = false;
+
+            // Both panels permanently occupy the same Dock=Fill area; only one is Visible
+            // at a time, so switching is a pure visibility toggle with no relayout/shift.
+            _contentHost.Controls.Add(_agpPanel);
+            _contentHost.Controls.Add(_scrollHost);
+
+            _root.Controls.Add(_navBar, 0, 0);
+            _root.Controls.Add(_contentHost, 0, 1);
 
             // Row 1: Live preview banner
             _previewBanner = new IosStatusBanner
@@ -20092,10 +19658,10 @@ namespace TunGuard
                 OuterBackColor = IosTheme.CanvasBg,
                 Margin = new Padding(0, 0, 0, 8)
             };
-            _root.Controls.Add(_previewBanner, 0, 1);
+            _root.Controls.Add(_previewBanner, 0, 2);
 
             // Row 2: Footer (left: GitHub icon, version & update actions; right: Save / Cancel)
-            _footerPanel = new TableLayoutPanel
+            _footerPanel = new IosBufferedTableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
@@ -20168,7 +19734,7 @@ namespace TunGuard
                 Margin = new Padding(2, 0, 10, 0)
             };
 
-            _footerRight = new FlowLayoutPanel
+            _footerRight = new IosBufferedFlowLayoutPanel
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -20181,7 +19747,7 @@ namespace TunGuard
 
             _btnCancel = new IosButton
             {
-                Text = "取消",
+                Text = "关闭",
                 ButtonStyle = IosButtonStyle.Secondary,
                 MinimumSize = new Size(74, 32),
                 Padding = new Padding(16, 4, 16, 4),
@@ -20190,16 +19756,20 @@ namespace TunGuard
             };
             _btnCancel.Click += (s, e) =>
             {
-                DialogResult = DialogResult.Cancel;
-                Close();
+                if (ConfirmCloseWithUnsavedChanges())
+                {
+                    _allowClose = true;
+                    DialogResult = DialogResult.Cancel;
+                    Close();
+                }
             };
 
             _btnSave = new IosButton
             {
-                Text = "保存并生效",
+                Text = "保存节点守护设置",
                 ButtonStyle = IosButtonStyle.Primary,
                 Font = _primaryBtnFont,
-                MinimumSize = new Size(102, 32),
+                MinimumSize = new Size(150, 32),
                 Padding = new Padding(18, 4, 18, 4),
                 Margin = new Padding(0)
             };
@@ -20214,7 +19784,7 @@ namespace TunGuard
             _footerPanel.Controls.Add(_btnOneClickUpdate, 3, 0);
             _footerPanel.Controls.Add(_lblUpdateStatus, 4, 0);
             _footerPanel.Controls.Add(_footerRight, 5, 0);
-            _root.Controls.Add(_footerPanel, 0, 2);
+            _root.Controls.Add(_footerPanel, 0, 3);
 
             Controls.Add(_root);
             CancelButton = _btnCancel;
@@ -20238,12 +19808,173 @@ namespace TunGuard
                 ApplyInitialAndMinWindowBounds();
                 try
                 {
-                    BeginInvoke((Action)ApplyInitialAndMinWindowBounds);
+                    // Deferred so it never delays the first visible frame.
+                    BeginInvoke((Action)OnShownDeferred);
                 }
                 catch
                 {
                 }
             };
+        }
+
+        public void CloseWithoutPrompt()
+        {
+            _allowClose = true;
+            try
+            {
+                Close();
+            }
+            catch
+            {
+            }
+        }
+
+        public void SelectAntigravityPanel()
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+            _navTabs.SelectedIndex = 1;
+            ApplyActiveTab();
+        }
+
+        private void OnNavTabChanged(object sender, EventArgs e)
+        {
+            ApplyActiveTab();
+        }
+
+        private void ApplyActiveTab()
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+            int target = _navTabs.SelectedIndex;
+            if (_tabInitialized && target == _activeTab)
+            {
+                // Already showing this panel — avoid a duplicate heavy swap (this is what
+                // happens when SelectAntigravityPanel sets SelectedIndex and the change
+                // event then calls ApplyActiveTab a second time).
+                return;
+            }
+            _activeTab = target;
+            _tabInitialized = true;
+            bool agp = (target == 1);
+
+            BeginRedrawFreeze();
+            SuspendLayout();
+            _root.SuspendLayout();
+            _contentHost.SuspendLayout();
+            _footerRight.SuspendLayout();
+            try
+            {
+                // Hide the outgoing panel before showing the incoming one so both are never
+                // painted in the same frame.
+                if (agp)
+                {
+                    _scrollHost.Visible = false;
+                    _agpPanel.Visible = true;
+                }
+                else
+                {
+                    _agpPanel.Visible = false;
+                    _scrollHost.Visible = true;
+                }
+                _previewBanner.Visible = !agp;
+                _btnSave.Visible = !agp;
+                if (agp)
+                {
+                    _agpPanel.ActivatePanel();
+                }
+                else
+                {
+                    UpdatePreview();
+                    UpdateTransferMinHeightsAndLayout();
+                }
+            }
+            finally
+            {
+                _footerRight.ResumeLayout(false);
+                _contentHost.ResumeLayout(false);
+                _root.ResumeLayout(false);
+                ResumeLayout(false);
+                // One consolidated layout pass, then unfreeze with a single full redraw.
+                _root.PerformLayout();
+                PerformLayout();
+                EndRedrawFreeze();
+            }
+        }
+
+        /// <summary>
+        /// Creates Win32 handles for the (initially hidden) Antigravity panel and its whole
+        /// child tree ahead of time, so the first tab switch does not pay for a burst of
+        /// CreateWindowEx calls. Does not change any Visible state.
+        /// </summary>
+        private void PrewarmAntigravityPanelHandles()
+        {
+            if (IsDisposed || _agpPanel == null || _agpPanel.IsDisposed)
+            {
+                return;
+            }
+            try
+            {
+                int w = _contentHost.ClientSize.Width;
+                int h = _contentHost.ClientSize.Height;
+                if (w > 0 && h > 0)
+                {
+                    _agpPanel.Bounds = new Rectangle(0, 0, w, h);
+                }
+                _agpPanel.PerformLayout();
+                EnsureControlHandles(_agpPanel);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void EnsureControlHandles(Control parent)
+        {
+            if (parent == null)
+            {
+                return;
+            }
+            Control.ControlCollection children = parent.Controls;
+            for (int i = 0; i < children.Count; i++)
+            {
+                Control child = children[i];
+                if (child.Handle == IntPtr.Zero)
+                {
+                    continue;
+                }
+                EnsureControlHandles(child);
+            }
+        }
+
+        private void OnShownDeferred()
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+            ApplyInitialAndMinWindowBounds();
+            PrewarmAntigravityPanelHandles();
+        }
+
+        private bool ConfirmCloseWithUnsavedChanges()
+        {
+            if (_agpPanel == null || _agpPanel.IsDisposed || !_agpPanel.HasUnsavedChanges)
+            {
+                return true;
+            }
+            DialogResult ans = MessageBox.Show(
+                this,
+                "Antigravity Proxy 的代理配置尚未保存，确定要关闭吗？\n（未保存的修改将丢失）",
+                "有未保存的修改",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            return ans == DialogResult.Yes;
         }
 
         private static int ThemeModeToSegmentIndex(string mode)
@@ -20277,8 +20008,19 @@ namespace TunGuard
 
         private int UpdateTransferMinHeightsAndLayout()
         {
+            if (WindowState == FormWindowState.Minimized)
+            {
+                // While minimized _scrollHost.ClientSize collapses to zero; skip layout work
+                // so the node card / transfer lists are not squeezed to a bogus width.
+                return 0;
+            }
             if (_updatingScrollLayout || IsDisposed)
             {
+                return 0;
+            }
+            if (_activeTab == 1)
+            {
+                // Antigravity panel owns its own scrolling; skip node-guard layout work.
                 return 0;
             }
             _updatingScrollLayout = true;
@@ -20388,7 +20130,7 @@ namespace TunGuard
 
             Rectangle workArea = Screen.FromControl(this).WorkingArea;
             int chromeH = Math.Max(0, Height - ClientSize.Height);
-            int rootFixedH = MeasureFixedRowsHeight(_root, 0);
+            int rootFixedH = MeasureFixedRowsHeight(_root, 1);
             int idealMinFormH = chromeH + rootFixedH + _scrollHost.Margin.Vertical + minCardsH + 4;
             int maxScreenFormH = Math.Max(520, workArea.Height - 24);
             int clampedMinFormH = Math.Min(idealMinFormH, maxScreenFormH);
@@ -20489,13 +20231,24 @@ namespace TunGuard
                 return;
             }
 
+            // Freeze repaint so the dozens of per-control color assignments below coalesce
+            // into a single full redraw instead of flickering through intermediate states.
+            BeginRedrawFreeze();
+            try
+            {
             BackColor = IosTheme.CanvasBg;
             ForeColor = IosTheme.TextPrimary;
             IosTheme.ApplyWindowChrome(this, IosTheme.CanvasBg, true);
 
             _root.BackColor = IosTheme.CanvasBg;
+            _navBar.BackColor = IosTheme.CanvasBg;
+            _contentHost.BackColor = IosTheme.CanvasBg;
             _scrollHost.ApplyTheme(IosTheme.CanvasBg);
             _cardsPanel.BackColor = IosTheme.CanvasBg;
+            if (_agpPanel != null && !_agpPanel.IsDisposed)
+            {
+                _agpPanel.ApplyTheme();
+            }
 
             // Card 0: Target apps
             _targetAppsPanel.OuterBackColor = IosTheme.CanvasBg;
@@ -20619,7 +20372,11 @@ namespace TunGuard
                 _lblClashStatus.DotColor = IosTheme.TextTertiary;
             }
             UpdatePreview();
-            Invalidate(true);
+            }
+            finally
+            {
+                EndRedrawFreeze();
+            }
         }
 
         private IosButton CreateTransferButton(string text, string tooltip)
@@ -20748,7 +20505,7 @@ namespace TunGuard
         {
             using (FolderBrowserDialog dlg = new FolderBrowserDialog())
             {
-                dlg.Description = "请选择 TunGuard 日志文件的存放目录";
+                dlg.Description = "请选择 ProxyGuard 日志文件的存放目录";
                 dlg.ShowNewFolderButton = true;
                 string current = AppLogger.ResolveEffectiveDirectory(_draftLogDirectory);
                 if (Directory.Exists(current))
@@ -20778,7 +20535,7 @@ namespace TunGuard
             }
         }
 
-        public void UpdateWfpStatus(TunStatus status)
+        public void UpdateWfpStatus(GuardStatus status)
         {
             if (IsDisposed)
             {
@@ -20795,10 +20552,7 @@ namespace TunGuard
             {
                 _lblWfpStatus.DotColor = status.WfpBlockingNow ? IosTheme.Red : IosTheme.Green;
                 _lblWfpStatus.ForeColor = status.WfpBlockingNow ? IosTheme.RedText : IosTheme.GreenText;
-                string luidHint = status.AdapterLuid != 0
-                    ? (" | TUN LUID: 0x" + status.AdapterLuid.ToString("X"))
-                    : string.Empty;
-                _lblWfpStatus.Text = "内核状态: " + status.WfpStatusText + luidHint + " | 已放行 Loopback，退出自动清理";
+                _lblWfpStatus.Text = "内核状态: " + status.WfpStatusText + " | 已放行 Loopback，退出自动清理";
             }
             else if (status.WfpEnabled)
             {
@@ -20814,60 +20568,10 @@ namespace TunGuard
             }
         }
 
-        private bool OnConfirmToggleGlobalDns(bool nextChecked)
-        {
-            if (!nextChecked)
-            {
-                _dnsGuardConfirmed = false;
-                return true;
-            }
-            if (ConfirmEnableGlobalDnsGuard())
-            {
-                _dnsGuardConfirmed = true;
-                return true;
-            }
-            return false;
-        }
-
-        private bool ConfirmEnableGlobalDnsGuard()
-        {
-            string msg =
-                "即将开启「全局防 DNS 泄漏 (53 端口)」功能。\n\n" +
-                "【功能介绍】\n" +
-                GlobalDnsGuardIntro + "\n\n" +
-                "【开启前请注意】\n" +
-                "1. 关闭 TUN 模式或触发拦截时，全系统（含浏览器）将无法通过 53 端口解析任何域名，导致所有网页打不开（需关闭此开关、重新开启 TUN 或暂停/退出 TunGuard 才能恢复）。\n" +
-                "2. 物理网卡的 53 端口探测会被拦截，可能导致 Windows 任务栏网络图标显示「无 Internet」（小地球）。\n" +
-                "3. 仅保护已勾选的受控 AI 应用时通常无需开启此项，关闭此项不影响受控应用的 WFP 内核断网保护。\n\n" +
-                "是否确认开启「全局防 DNS 泄漏 (53 端口)」？";
-
-            DialogResult confirm = MessageBox.Show(
-                this,
-                msg,
-                "确认开启全局防 DNS 泄漏",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            return confirm == DialogResult.Yes;
-        }
-
         private void OnWfpOptionChanged(object sender, EventArgs e)
         {
             bool wfpOn = _chkWfpEnabled.Checked;
             _chkWfpKillOnBlock.Enabled = wfpOn;
-            _chkWfpBlockNonTunDns.Enabled = wfpOn;
-            if (sender == _chkWfpEnabled && wfpOn && _chkWfpBlockNonTunDns.Checked && !_dnsGuardConfirmed)
-            {
-                if (ConfirmEnableGlobalDnsGuard())
-                {
-                    _dnsGuardConfirmed = true;
-                }
-                else
-                {
-                    _chkWfpBlockNonTunDns.Checked = false;
-                    return;
-                }
-            }
             UpdatePreview();
         }
 
@@ -21124,10 +20828,15 @@ namespace TunGuard
             draft.GuardClaude = _chkGuardClaude.Checked;
             draft.WfpEnabled = _chkWfpEnabled.Checked;
             draft.WfpKillOnBlock = _chkWfpKillOnBlock.Checked;
-            draft.WfpBlockNonTunDns = _chkWfpBlockNonTunDns.Checked;
             draft.PopupOnBlock = _chkPopupOnBlock.Checked;
             draft.LogDirectory = _draftLogDirectory ?? string.Empty;
             draft.ThemeMode = IosTheme.NormalizeThemeMode(_draftThemeMode);
+            NodeGuardConfig agpSource = _configProvider != null ? _configProvider() : null;
+            if (agpSource != null)
+            {
+                draft.AntigravityClientDir = agpSource.AntigravityClientDir;
+                draft.AntigravityPatchGuardEnabled = agpSource.AntigravityPatchGuardEnabled;
+            }
             NodeGuardConfig.CopyNormalizedAppPathMap(_draftCustomAppPaths, draft.CustomAppPaths);
             if (_preservedDiscoveredPaths != null)
             {
@@ -21656,9 +21365,7 @@ namespace TunGuard
             if (apps == GuardedAppFlags.None)
             {
                 _previewBanner.Tone = IosStatusTone.Warning;
-                _previewBanner.Text = draft.WfpEnabled && draft.WfpBlockNonTunDns
-                    ? "预览: 未勾选受控应用（仅全局 53 端口防 DNS 泄漏生效）"
-                    : "预览: 未勾选任何受控应用（TUN 断开或节点不匹配时不会拦截或终止任何进程）";
+                _previewBanner.Text = "预览: 未勾选任何受控应用（节点不匹配时不会拦截或终止任何进程）";
                 return;
             }
 
@@ -21670,7 +21377,7 @@ namespace TunGuard
             if (!draft.Enabled)
             {
                 _previewBanner.Tone = IosStatusTone.Neutral;
-                _previewBanner.Text = "预览: 节点守护未启用（仅监控 TUN；动作: " + actionDesc + "；受控应用: " + appsText + "）";
+                _previewBanner.Text = "预览: 节点守护未启用（待机放行；动作: " + actionDesc + "；受控应用: " + appsText + "）";
                 return;
             }
 
@@ -21804,13 +21511,40 @@ namespace TunGuard
             }
 
             ResultConfig = draft;
-            DialogResult = DialogResult.OK;
-            Close();
+            if (_onApplyNodeConfig != null)
+            {
+                try
+                {
+                    _onApplyNodeConfig(draft);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("CONFIG", "应用节点守护设置失败: " + ex.Message);
+                }
+            }
+            UpdatePreview();
+            if (_statusProvider != null)
+            {
+                UpdateWfpStatus(_statusProvider());
+            }
+            _previewBanner.Tone = IosStatusTone.Success;
+            _previewBanner.Text = "已保存并立即生效（" + DateTime.Now.ToString("HH:mm:ss") + "）· 窗口保持打开，可继续调整";
+            _lblUpdateStatus.Text = "节点守护设置已保存";
+            SetUpdateStatusStyle(IosStatusTone.Success);
+            DialogResult = DialogResult.None;
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             Volatile.Write(ref _cancelUpdate, 1);
+            if (!e.Cancel && !_allowClose && e.CloseReason != CloseReason.WindowsShutDown && e.CloseReason != CloseReason.TaskManagerClosing)
+            {
+                if (!ConfirmCloseWithUnsavedChanges())
+                {
+                    e.Cancel = true;
+                    return;
+                }
+            }
             base.OnFormClosing(e);
         }
 
@@ -21990,12 +21724,12 @@ namespace TunGuard
                 msg.AppendLine(notes);
             }
             msg.AppendLine();
-            msg.Append("点击「是」将自动下载新版本、校验 SHA-256、替换当前程序并重启 TunGuard（重启期间防护将短暂中断约 1~2 秒）。");
+            msg.Append("点击「是」将自动下载新版本、校验 SHA-256、替换当前程序并重启 ProxyGuard（重启期间防护将短暂中断约 1~2 秒）。");
 
             DialogResult ans = MessageBox.Show(
                 this,
                 msg.ToString(),
-                "一键更新 TunGuard",
+                "一键更新 ProxyGuard",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Information,
                 MessageBoxDefaultButton.Button1);
@@ -22175,7 +21909,11 @@ namespace TunGuard
         private static readonly long AlertDismissCooldownTicks = TimeSpan.FromMilliseconds(1500).Ticks;
 
         private readonly SynchronizationContext _uiSync;
-        private readonly TunMonitor _monitor;
+        private readonly GuardMonitor _monitor;
+        private readonly AntigravityProxyManager _agpManager;
+        private readonly AntigravityPatchGuard _patchGuard;
+        private readonly ToolStripMenuItem _agpStatusItem;
+        private readonly ToolStripMenuItem _agpSettingsItem;
         private readonly ContextMenuStrip _menu;
         private readonly NotifyIcon _trayIcon;
         private readonly ToolStripMenuItem _statusItem;
@@ -22207,7 +21945,7 @@ namespace TunGuard
         private readonly ManualResetEvent _pingStop = new ManualResetEvent(false);
         private readonly Thread _pingThread;
 
-        private NodeSettingsForm _settingsForm;
+        private ControlPanelForm _settingsForm;
         private LogViewerForm _logViewerForm;
         private GuardAlertForm _alertForm;
         private int _totalKills;
@@ -22242,7 +21980,11 @@ namespace TunGuard
             _nodeRuleItem = new ToolStripMenuItem("节点守护: 未启用") { Enabled = false };
             _lastKillItem = new ToolStripMenuItem("拦截记录: 暂无") { Enabled = false };
 
-            _nodeSettingsItem = new ToolStripMenuItem("打开控制面板...");
+            _agpStatusItem = new ToolStripMenuItem("Antigravity Proxy: 检测中...") { Enabled = false };
+            _agpSettingsItem = new ToolStripMenuItem("Antigravity Proxy 设置...");
+            _agpSettingsItem.Click += OnAntigravitySettingsClick;
+
+            _nodeSettingsItem = new ToolStripMenuItem("打开控制面板 (节点守护)...");
             _nodeSettingsItem.Font = _boldMenuFont;
             _nodeSettingsItem.Click += OnNodeSettingsClick;
 
@@ -22304,7 +22046,9 @@ namespace TunGuard
             _menu.Items.Add(_nodeRuleItem);
             _menu.Items.Add(_lastKillItem);
             _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_agpStatusItem);
             _menu.Items.Add(_nodeSettingsItem);
+            _menu.Items.Add(_agpSettingsItem);
             _menu.Items.Add(_logViewerItem);
             _menu.Items.Add(_guardedAppsMenu);
             _menu.Items.Add(_themeMenu);
@@ -22315,18 +22059,18 @@ namespace TunGuard
             _menu.Items.Add(exitItem);
             _menu.Opening += OnMenuOpening;
 
-            // Keep tray icon hidden until initial TUN status is evaluated (avoids wrong-color flash)
+            // Keep tray icon hidden until initial guard status is evaluated (avoids wrong-color flash)
             _trayIcon = new NotifyIcon
             {
                 Icon = _iconPaused,
-                Text = "Clash TUN 守护 | 初始化中...",
+                Text = "ProxyGuard | 初始化中...",
                 ContextMenuStrip = _menu,
                 Visible = false
             };
             _trayIcon.DoubleClick += OnTrayDoubleClick;
 
             // Start monitoring immediately before any slow shell queries (e.g., schtasks.exe)
-            _monitor = new TunMonitor();
+            _monitor = new GuardMonitor();
             _monitor.StatusChanged += OnMonitorStatusChanged;
             _monitor.ProcessesKilled += OnProcessesKilled;
             _monitor.WfpBlocked += OnWfpBlocked;
@@ -22338,6 +22082,16 @@ namespace TunGuard
             NodeGuardConfig initCfg = _monitor.CurrentNodeConfig;
             IosTheme.SetThemeMode(initCfg != null ? initCfg.ThemeMode : IosTheme.ThemeModeSystem);
             SyncThemeMenuUi(IosTheme.ConfiguredMode);
+
+            // Antigravity proxy integration: patch guard + WFP local proxy port sync
+            _agpManager = new AntigravityProxyManager();
+            _patchGuard = new AntigravityPatchGuard();
+            _patchGuard.ClientDirOverride = initCfg != null ? initCfg.AntigravityClientDir : string.Empty;
+            _patchGuard.Enabled = initCfg == null || initCfg.AntigravityPatchGuardEnabled;
+            _patchGuard.Notice += OnAntigravityPatchNotice;
+            _patchGuard.Start();
+            ApplyAntigravityStartupState(initCfg);
+            RefreshAntigravityTrayStatusAsync();
 
             UpdateTrayUi(_monitor.CurrentStatus);
             _trayIcon.Visible = true;
@@ -22393,11 +22147,16 @@ namespace TunGuard
                     break;
                 }
                 AppLogger.Info("APP", "收到重复启动唤醒信号，弹出托盘状态气泡");
-                PostToUi(() => ShowStatusBalloon("Clash TUN 守护已在后台运行"));
+                PostToUi(delegate
+                {
+                    ShowStatusBalloon("ProxyGuard 已在后台运行");
+                    // Bring the control panel to the foreground (restoring it if minimized).
+                    OpenNodeSettingsWindow();
+                });
             }
         }
 
-        private void OnMonitorStatusChanged(TunStatus status)
+        private void OnMonitorStatusChanged(GuardStatus status)
         {
             PostToUi(() => UpdateTrayUi(status));
         }
@@ -22535,11 +22294,11 @@ namespace TunGuard
             UpdateTrayUi(_monitor.CurrentStatus);
         }
 
-        private void OnProcessesKilled(KillResult result, string trigger, TunStatus status)
+        private void OnProcessesKilled(KillResult result, string trigger, GuardStatus status)
         {
             int count = Interlocked.Increment(ref _totalKills);
             string timeText = DateTime.Now.ToString("HH:mm:ss");
-            bool isNodeTrigger = status.IsTunActive && status.NodeGuardEnabled && !status.IsNodeAllowed;
+            bool isNodeTrigger = status.NodeGuardEnabled && !status.IsNodeAllowed;
             string killedNames = result.KilledApps != GuardedAppFlags.None
                 ? GuardedAppHelper.FormatNames(result.KilledApps)
                 : "受控应用";
@@ -22548,7 +22307,7 @@ namespace TunGuard
                 : "受控应用";
             string balloonTitle = isNodeTrigger
                 ? ("Clash 节点不匹配 — 已终止 " + killedNames)
-                : ("TUN 已关闭 — 已终止 " + killedNames);
+                : ("节点守护已拦截 — 已终止 " + killedNames);
             string detailReason = isNodeTrigger ? status.NodeReason : status.Reason;
             NodeGuardConfig cfg = _monitor.CurrentNodeConfig;
 
@@ -22556,7 +22315,7 @@ namespace TunGuard
             {
                 Title = isNodeTrigger
                     ? ("未匹配允许节点 — 已拦截 " + killedNames)
-                    : ("TUN 未开启 — 已拦截 " + killedNames),
+                    : ("节点守护 — 已拦截 " + killedNames),
                 AppNames = killedNames,
                 Reason = detailReason,
                 ActiveChain = isNodeTrigger
@@ -22566,7 +22325,7 @@ namespace TunGuard
                 ActionText = string.Format("已终止 {0} 共 {1} 个进程（首轮耗时 {2:F2} ms）", killedNames, result.KilledCount, result.FirstPassMs),
                 HintText = isNodeTrigger
                     ? "请在 Clash Verge 中切换到允许的节点后，再重新打开该软件。"
-                    : "请在 Clash Verge 中开启 TUN 模式后，再重新打开该软件。",
+                    : "请在控制面板中检查节点守护配置后，再重新打开该软件。",
                 IsSevere = true,
                 IsKillEvent = true,
                 KilledDelta = result.KilledCount,
@@ -22585,24 +22344,24 @@ namespace TunGuard
             });
         }
 
-        private void OnWfpBlocked(GuardedAppFlags runningApps, string trigger, TunStatus status)
+        private void OnWfpBlocked(GuardedAppFlags runningApps, string trigger, GuardStatus status)
         {
             string timeText = DateTime.Now.ToString("HH:mm:ss");
-            bool isNodeTrigger = status.IsTunActive && status.NodeGuardEnabled && !status.IsNodeAllowed;
+            bool isNodeTrigger = status.NodeGuardEnabled && !status.IsNodeAllowed;
             NodeGuardConfig cfg = _monitor.CurrentNodeConfig;
             string appNames = runningApps != GuardedAppFlags.None
                 ? GuardedAppHelper.FormatNames(runningApps)
                 : (cfg != null ? GuardedAppHelper.FormatNames(cfg.GetGuardedAppFlags()) : "受控应用");
             string title = isNodeTrigger
                 ? "Clash 节点不匹配 — WFP 已断网"
-                : "TUN 已关闭 — WFP 已断网";
+                : "节点守护 — WFP 已断网";
             string detailReason = isNodeTrigger ? status.NodeReason : status.Reason;
 
             GuardAlertPayload alert = new GuardAlertPayload
             {
                 Title = isNodeTrigger
                     ? ("未匹配允许节点 — 已阻断 " + appNames + " 联网")
-                    : ("TUN 未开启 — 已阻断 " + appNames + " 联网"),
+                    : ("节点守护 — 已阻断 " + appNames + " 联网"),
                 AppNames = appNames,
                 Reason = detailReason,
                 ActiveChain = isNodeTrigger
@@ -22612,7 +22371,7 @@ namespace TunGuard
                 ActionText = string.Format("已通过 WFP 内核阻断 {0} 出站联网（进程已保留，不丢失内容）", appNames),
                 HintText = isNodeTrigger
                     ? "请在 Clash Verge 切换至允许节点，合规后将自动恢复联网。"
-                    : "请在 Clash Verge 开启 TUN 模式，恢复后将自动恢复联网。",
+                    : "请在控制面板中检查节点守护配置，合规后将自动恢复联网。",
                 IsSevere = true,
                 IsKillEvent = false
             };
@@ -22632,23 +22391,23 @@ namespace TunGuard
             });
         }
 
-        private void OnGuardedAppLaunchedWhileBlocked(GuardedAppFlags launchedApps, TunStatus status)
+        private void OnGuardedAppLaunchedWhileBlocked(GuardedAppFlags launchedApps, GuardStatus status)
         {
             string timeText = DateTime.Now.ToString("HH:mm:ss");
-            bool isNodeTrigger = status.IsTunActive && status.NodeGuardEnabled && !status.IsNodeAllowed;
+            bool isNodeTrigger = status.NodeGuardEnabled && !status.IsNodeAllowed;
             NodeGuardConfig cfg = _monitor.CurrentNodeConfig;
             string appNames = GuardedAppHelper.FormatNames(launchedApps);
             string appShortNames = GuardedAppHelper.FormatShortNames(launchedApps);
             string detailReason = isNodeTrigger ? status.NodeReason : status.Reason;
             string balloonTitle = isNodeTrigger
                 ? ("未匹配允许节点 — 已阻断 " + appNames)
-                : ("TUN 未开启 — 已阻断 " + appNames);
+                : ("节点守护 — 已阻断 " + appNames);
 
             GuardAlertPayload alert = new GuardAlertPayload
             {
                 Title = isNodeTrigger
                     ? ("未匹配允许节点 — 已阻断 " + appNames + " 联网")
-                    : ("TUN 未开启 — 已阻断 " + appNames + " 联网"),
+                    : ("节点守护 — 已阻断 " + appNames + " 联网"),
                 AppNames = appNames,
                 Reason = detailReason,
                 ActiveChain = isNodeTrigger
@@ -22658,7 +22417,7 @@ namespace TunGuard
                 ActionText = string.Format("检测到您打开了 {0}，当前已由 WFP 内核阻断出站联网（进程已保留）", appNames),
                 HintText = isNodeTrigger
                     ? "请在 Clash Verge 切换至允许节点后即可恢复联网使用。"
-                    : "请在 Clash Verge 开启 TUN 模式后即可恢复联网使用。",
+                    : "请在控制面板中检查节点守护配置后即可恢复联网使用。",
                 IsSevere = true,
                 IsKillEvent = false
             };
@@ -22705,7 +22464,7 @@ namespace TunGuard
                     : "当前未具备足够权限终止目标高权限进程",
                 HintText = isElevated
                     ? "目标进程可能受系统保护或由受保护服务托管；WFP 内核断网仍可拦截其联网。"
-                    : "请关闭后以管理员身份运行 TunGuard，或开启开机自启计划任务。",
+                    : "请关闭后以管理员身份运行 ProxyGuard，或开启开机自启计划任务。",
                 IsSevere = false,
                 IsKillEvent = false
             };
@@ -22719,7 +22478,7 @@ namespace TunGuard
                     string.Format(
                         isElevated
                             ? "触发源: {0}\n检测到 {1} 个 {2} 进程受系统保护无法终止（已启用管理员权限）。"
-                            : "触发源: {0}\n检测到 {1} 个 {2} 进程但无权终止，请以管理员身份运行 TunGuard。",
+                            : "触发源: {0}\n检测到 {1} 个 {2} 进程但无权终止，请以管理员身份运行 ProxyGuard。",
                         trigger,
                         deniedCount,
                         appNames),
@@ -22827,7 +22586,7 @@ namespace TunGuard
             return text.Length > 63 ? text.Substring(0, 63) : text;
         }
 
-        private void UpdateTrayUi(TunStatus status)
+        private void UpdateTrayUi(GuardStatus status)
         {
             if (_disposed)
             {
@@ -22848,12 +22607,19 @@ namespace TunGuard
             if (!_monitor.MonitoringEnabled)
             {
                 CloseGuardAlertPopupIfOpen();
-                string detail = !status.IsTunActive
-                    ? status.Reason
-                    : (status.NodeGuardEnabled ? status.NodeReason : status.Reason);
                 _trayIcon.Icon = _iconPaused;
-                _trayIcon.Text = "Clash TUN 守护 | 已暂停监控";
-                _statusItem.Text = "状态: 已暂停 (" + detail + ")";
+                _trayIcon.Text = "ProxyGuard | 已暂停监控";
+                _statusItem.Text = "状态: 已暂停 (" + status.Reason + ")";
+                return;
+            }
+
+            if (!status.NodeGuardEnabled)
+            {
+                CloseGuardAlertPopupIfOpen();
+                _trayIcon.Icon = _iconPaused;
+                string wfpTag = status.WfpActive ? " [WFP]" : string.Empty;
+                _trayIcon.Text = TruncateNotifyText("ProxyGuard" + wfpTag + " | 待机 (未启用节点守护)");
+                _statusItem.Text = "状态: 待机 (未启用节点守护)";
                 return;
             }
 
@@ -22862,26 +22628,9 @@ namespace TunGuard
                 CloseGuardAlertPopupIfOpen();
                 _trayIcon.Icon = _iconSafe;
                 string wfpTag = status.WfpActive ? " [WFP]" : string.Empty;
-                if (status.NodeGuardEnabled)
-                {
-                    string node = !string.IsNullOrEmpty(status.ActiveNodeName) ? status.ActiveNodeName : "未知";
-                    _trayIcon.Text = TruncateNotifyText("Clash TUN 守护" + wfpTag + " | 正常 | 节点: " + node);
-                    _statusItem.Text = "状态: 正常 | TUN(" + status.AdapterAlias + ") | 节点: " + node;
-                }
-                else
-                {
-                    _trayIcon.Text = TruncateNotifyText("Clash TUN 守护" + wfpTag + " | TUN: 已开启 (" + status.AdapterAlias + ")");
-                    _statusItem.Text = "状态: TUN 已开启 (" + status.AdapterAlias + ")";
-                }
-            }
-            else if (!status.IsTunActive)
-            {
-                _trayIcon.Icon = _iconAlert;
-                string alertTag = !hasTargets
-                    ? "(未勾选受控应用)"
-                    : (wfpOnlyMode ? "(WFP 已断网)" : "(禁止启动)");
-                _trayIcon.Text = TruncateNotifyText("Clash TUN 守护 | TUN: 已关闭 " + alertTag);
-                _statusItem.Text = "状态: TUN 已关闭 (" + status.Reason + ")";
+                string node = !string.IsNullOrEmpty(status.ActiveNodeName) ? status.ActiveNodeName : "未知";
+                _trayIcon.Text = TruncateNotifyText("ProxyGuard" + wfpTag + " | 正常 | 节点: " + node);
+                _statusItem.Text = "状态: 正常 | 节点: " + node;
             }
             else
             {
@@ -22889,7 +22638,7 @@ namespace TunGuard
                 string alertTag = !hasTargets
                     ? "(未勾选受控应用)"
                     : (wfpOnlyMode ? "(WFP 已断网)" : "(禁止启动)");
-                _trayIcon.Text = TruncateNotifyText("Clash TUN 守护 | 节点不匹配 " + alertTag);
+                _trayIcon.Text = TruncateNotifyText("ProxyGuard | 节点不匹配 " + alertTag);
                 _statusItem.Text = "状态: 已拦截 (" + status.NodeReason + ")";
             }
         }
@@ -22911,12 +22660,13 @@ namespace TunGuard
                 {
                     _settingsForm.WindowState = FormWindowState.Normal;
                 }
+                _settingsForm.Show();
                 _settingsForm.Activate();
                 _settingsForm.BringToFront();
                 return;
             }
 
-            NodeSettingsForm form = new NodeSettingsForm(
+            ControlPanelForm form = new ControlPanelForm(
                 _monitor.CurrentNodeConfig,
                 _monitor.NodeConfigPath,
                 () => _monitor.QueryClashCatalog(),
@@ -22925,7 +22675,10 @@ namespace TunGuard
                 () => OpenLogViewerWindow(),
                 mode => HandleThemeModeChanged(mode, false),
                 ApplyUpdateAndRestart,
-                _iconSafe);
+                _iconSafe,
+                () => _monitor.CurrentNodeConfig,
+                cfg => OnControlPanelConfigApplied(cfg),
+                port => OnAntigravityProxyPortChanged(port));
             _settingsForm = form;
             form.FormClosed += (s, args) =>
             {
@@ -22933,19 +22686,212 @@ namespace TunGuard
                 {
                     _settingsForm = null;
                 }
-                if (!_disposed && form.DialogResult == DialogResult.OK && form.ResultConfig != null)
+                if (!_disposed)
                 {
-                    _monitor.ApplyNodeGuardConfig(form.ResultConfig);
+                    // Node-guard settings are applied immediately on save; nothing to
+                    // re-apply here (re-applying would clobber later tray-menu changes).
                     if (_logViewerForm != null && !_logViewerForm.IsDisposed)
                     {
                         _logViewerForm.SyncLogDirectoryChanged();
                     }
                     UpdateTrayUi(_monitor.CurrentStatus);
+                    RefreshAntigravityTrayStatusAsync();
                 }
                 form.Dispose();
             };
             form.Show();
             form.Activate();
+        }
+
+        private void ApplyAntigravityStartupState(NodeGuardConfig cfg)
+        {
+            try
+            {
+                NodeGuardConfig c = cfg != null ? cfg : new NodeGuardConfig();
+                string dir = _agpManager.ResolveClientDir(c.AntigravityClientDir);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    AntigravityProxySettings ps = new AntigravityConfigStore(dir).Read();
+                    _monitor.SetAntigravityProxyPort(ps != null ? ps.Port : 0);
+                }
+                else
+                {
+                    _monitor.SetAntigravityProxyPort(0);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("AGP", "初始化 Antigravity 代理状态失败: " + ex.Message);
+            }
+        }
+
+        private void RefreshAntigravityTrayStatusAsync()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                string text = "Antigravity Proxy: 未配置";
+                try
+                {
+                    NodeGuardConfig c = _monitor.CurrentNodeConfig ?? new NodeGuardConfig();
+                    string dir = _agpManager.ResolveClientDir(c.AntigravityClientDir);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        AntigravityProxySettings ps = new AntigravityConfigStore(dir).Read();
+                        AntigravityPatchStatus st = _agpManager.GetStatus(dir);
+                        string proxyText = (ps != null && ps.Port > 0)
+                            ? (ps.Host + ":" + ps.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                               " (" + (AntigravityConfigStore.NormalizeProxyType(ps.Type) == "http" ? "HTTP" : "SOCKS5") + ")")
+                            : "未启用代理";
+                        string patchText;
+                        if (st.DllStatus == AntigravityDllStatus.Missing || st.DllStatus == AntigravityDllStatus.NoPayload)
+                        {
+                            patchText = "补丁缺失";
+                        }
+                        else if (st.DllStatus == AntigravityDllStatus.Different)
+                        {
+                            patchText = "有新 DLL";
+                        }
+                        else if (st.DllLoaded == false)
+                        {
+                            patchText = "待重启";
+                        }
+                        else
+                        {
+                            patchText = "补丁正常";
+                        }
+                        text = "Antigravity Proxy: " + proxyText + " · " + patchText;
+                    }
+                }
+                catch
+                {
+                }
+                PostToUi(delegate
+                {
+                    if (!_disposed)
+                    {
+                        _agpStatusItem.Text = text;
+                    }
+                });
+            });
+        }
+
+        private void OnAntigravityPatchNotice(AntigravityPatchNotice notice)
+        {
+            if (notice == null)
+            {
+                return;
+            }
+            PostToUi(delegate
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                RefreshAntigravityTrayStatusAsync();
+                if (_settingsForm != null && !_settingsForm.IsDisposed)
+                {
+                    // Panel refresh happens on its own timer; nothing to push.
+                }
+                if (!notice.PromptRestart)
+                {
+                    _trayIcon.ShowBalloonTip(4000, "Antigravity 补丁守护", notice.Message, ToolTipIcon.Warning);
+                    return;
+                }
+
+                DialogResult ans = MessageBox.Show(
+                    notice.Message,
+                    notice.Kind == "restored" ? "补丁已自动恢复" : "客户端未加载补丁",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button1);
+                if (ans == DialogResult.Yes)
+                {
+                    string dir = notice.ClientDir;
+                    _agpManager.RestartClientAsync(dir, delegate(bool ok, string error)
+                    {
+                        PostToUi(delegate
+                        {
+                            if (_disposed)
+                            {
+                                return;
+                            }
+                            if (ok)
+                            {
+                                AppLogger.Info("AGP", "已按提示重启 Antigravity 客户端");
+                            }
+                            else
+                            {
+                                AppLogger.Warn("AGP", "重启 Antigravity 客户端失败: " + (error != null ? error : "未知"));
+                                _trayIcon.ShowBalloonTip(4000, "重启客户端失败", error != null ? error : "未知错误", ToolTipIcon.Warning);
+                            }
+                            RefreshAntigravityTrayStatusAsync();
+                        });
+                    });
+                }
+            });
+        }
+
+        private void OnAntigravitySettingsClick(object sender, EventArgs e)
+        {
+            OpenNodeSettingsWindow();
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.SelectAntigravityPanel();
+            }
+        }
+
+        private void OnControlPanelConfigApplied(NodeGuardConfig cfg)
+        {
+            if (_disposed || cfg == null)
+            {
+                return;
+            }
+            try
+            {
+                _monitor.ApplyNodeGuardConfig(cfg);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CONFIG", "应用控制面板配置失败: " + ex.Message);
+            }
+            SyncAntigravityGuardFromConfig(cfg);
+            UpdateTrayUi(_monitor.CurrentStatus);
+            RefreshAntigravityTrayStatusAsync();
+        }
+
+        private void OnAntigravityProxyPortChanged(int port)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            try
+            {
+                _monitor.SetAntigravityProxyPort(port);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("AGP", "同步 Antigravity 代理端口失败: " + ex.Message);
+            }
+        }
+
+        private void SyncAntigravityGuardFromConfig(NodeGuardConfig cfg)
+        {
+            if (_patchGuard == null)
+            {
+                return;
+            }
+            NodeGuardConfig c = cfg != null ? cfg : (_monitor.CurrentNodeConfig ?? new NodeGuardConfig());
+            _patchGuard.ClientDirOverride = c.AntigravityClientDir;
+            _patchGuard.Enabled = c.AntigravityPatchGuardEnabled;
+            if (c.AntigravityPatchGuardEnabled)
+            {
+                _patchGuard.RunCheckNow();
+            }
         }
 
         private bool ApplyUpdateAndRestart(string stagedExePath, string targetVersionTag, out string error)
@@ -22965,7 +22911,7 @@ namespace TunGuard
             }
 
             AppLogger.Info("UPDATER", string.Format(
-                "已完成版本替换 ({0} -> {1})，即将重启 TunGuard",
+                "已完成版本替换 ({0} -> {1})，即将重启 ProxyGuard",
                 AppUpdater.GetCurrentVersionText(),
                 string.IsNullOrEmpty(targetVersionTag) ? "最新版本" : targetVersionTag));
             Program.PendingRestartExePath = currentExePath;
@@ -23052,6 +22998,7 @@ namespace TunGuard
         private void OnMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
         {
             RefreshAutoStartStatusAsync();
+            RefreshAntigravityTrayStatusAsync();
         }
 
         private void RefreshAutoStartStatusAsync()
@@ -23087,12 +23034,12 @@ namespace TunGuard
             {
                 return;
             }
-            TunStatus s = _monitor.CurrentStatus;
+            GuardStatus s = _monitor.CurrentStatus;
             NodeGuardConfig cfg = _monitor.CurrentNodeConfig ?? new NodeGuardConfig();
             string mode = _monitor.MonitoringEnabled ? "实时监控中" : "已暂停监控";
-            string tunLine = s.IsTunActive ? ("TUN: 已开启 (" + s.AdapterAlias + ")") : ("TUN: 已关闭 (" + s.Reason + ")");
+            string guardLine = s.IsGuardSafe ? ("守护: 放行 (" + s.Reason + ")") : ("守护: 已拦截 (" + s.Reason + ")");
             string wfpLine = "内核断网: " + (string.IsNullOrEmpty(s.WfpStatusText) ? "未启用" : s.WfpStatusText);
-            string body = mode + "\n" + cfg.GetGuardedAppsSummaryText() + "\n" + tunLine + "\n" + wfpLine;
+            string body = mode + "\n" + cfg.GetGuardedAppsSummaryText() + "\n" + guardLine + "\n" + wfpLine;
             if (s.NodeGuardEnabled)
             {
                 string nodeDetail = !string.IsNullOrEmpty(s.ActiveNodeChain)
@@ -23154,7 +23101,7 @@ namespace TunGuard
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
-            AppLogger.Info("APP", "收到系统关机/注销事件，正在退出 TunGuard");
+            AppLogger.Info("APP", "收到系统关机/注销事件，正在退出 ProxyGuard");
             if (SynchronizationContext.Current == _uiSync)
             {
                 ExitCleanly();
@@ -23167,7 +23114,7 @@ namespace TunGuard
 
         private void OnExitClick(object sender, EventArgs e)
         {
-            AppLogger.Info("APP", "用户点击退出 TunGuard");
+            AppLogger.Info("APP", "用户点击退出 ProxyGuard");
             ExitCleanly();
         }
 
@@ -23209,6 +23156,16 @@ namespace TunGuard
                     SystemEvents.SessionEnding -= OnSessionEnding;
                     SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                     _pingStop.Set();
+                    if (_patchGuard != null)
+                    {
+                        try
+                        {
+                            _patchGuard.Dispose();
+                        }
+                        catch
+                        {
+                        }
+                    }
                     _monitor.Dispose();
 
                     if (_alertForm != null && !_alertForm.IsDisposed)
@@ -23241,7 +23198,7 @@ namespace TunGuard
                     {
                         try
                         {
-                            _settingsForm.Close();
+                            _settingsForm.CloseWithoutPrompt();
                             _settingsForm.Dispose();
                         }
                         catch
@@ -23250,7 +23207,7 @@ namespace TunGuard
                         _settingsForm = null;
                     }
 
-                    AppLogger.Info("APP", "TunGuard 资源已清理完毕，退出运行");
+                    AppLogger.Info("APP", "ProxyGuard 资源已清理完毕，退出运行");
                     AppLogger.Shutdown();
 
                     bool pingExited = true;

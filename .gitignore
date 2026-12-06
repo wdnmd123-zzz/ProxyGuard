@@ -1,4 +1,7 @@
 # Compiled binary and generated icon (produced by build.ps1)
+ProxyGuard.exe
+ProxyGuard.ico
+ProxyGuard.config.json
 TunGuard.exe
 TunGuard.ico
 TunGuard.config.json
@@ -8,3 +11,6 @@ TunGuard.config.json
 *.lnk
 logs/
 *.log
+
+# The embedded payload DLL must be tracked (do NOT ignore payload/version.dll)
+!payload/version.dll

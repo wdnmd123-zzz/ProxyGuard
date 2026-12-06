@@ -1,10 +1,18 @@
 $ErrorActionPreference = "Stop"
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$icoPath = Join-Path $dir "TunGuard.ico"
-$exePath = Join-Path $dir "TunGuard.exe"
-$srcPath = Join-Path $dir "TunGuard.cs"
+$icoPath = Join-Path $dir "ProxyGuard.ico"
+$exePath = Join-Path $dir "ProxyGuard.exe"
+$srcPath = Join-Path $dir "ProxyGuard.cs"
+$agpSrcPath = Join-Path $dir "AntigravityProxy.cs"
+$agpPanelSrcPath = Join-Path $dir "AntigravityPanel.cs"
 $manifestPath = Join-Path $dir "app.manifest"
+$payloadDllPath = Join-Path $dir "payload\version.dll"
+
+# 0. Payload sanity check (embedded version.dll must exist)
+if (-not (Test-Path -LiteralPath $payloadDllPath)) {
+    throw "Missing payload DLL: $payloadDllPath (copy it from the antigravity-proxy-monitor plugin payload directory)"
+}
 
 # 1. Generate a crisp 48x48 multi-color shield icon (.ico) for the EXE and Desktop shortcut
 Add-Type -AssemblyName System.Drawing
@@ -26,11 +34,12 @@ $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(15, 118, 
 $g.FillPolygon($brush, $shield)
 $g.DrawPolygon($pen, $shield)
 
-$tPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 4.5
-$tPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-$tPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-$g.DrawLine($tPen, 15.5, 16.5, 32.5, 16.5)
-$g.DrawLine($tPen, 24.0, 16.5, 24.0, 33.5)
+# White letter "P"
+$pPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 4.5
+$pPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+$pPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+$g.DrawLine($pPen, 19.5, 14.5, 19.5, 34.0)
+$g.DrawArc($pPen, 17.5, 14.5, 18.0, 15.0, -90.0, 180.0)
 
 $msPng = New-Object System.IO.MemoryStream
 $bmp.Save($msPng, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -54,13 +63,14 @@ $bw.Write($pngBytes)
 $bw.Dispose()
 $fs.Dispose()
 $msPng.Dispose()
-$tPen.Dispose()
+$pPen.Dispose()
 $pen.Dispose()
 $brush.Dispose()
 $g.Dispose()
 $bmp.Dispose()
 
-# 2. Compile TunGuard.exe (x64, native winexe, zero external dependencies)
+# 2. Compile ProxyGuard.exe (x64, native winexe, zero external dependencies)
+#    payload\version.dll is embedded as the resource "ProxyGuard.payload.version.dll".
 & $csc `
     /nologo `
     /target:winexe `
@@ -70,13 +80,16 @@ $bmp.Dispose()
     /utf8output `
     "/win32icon:$icoPath" `
     "/win32manifest:$manifestPath" `
+    "/resource:$payloadDllPath,ProxyGuard.payload.version.dll" `
     "/out:$exePath" `
     /r:System.dll `
     /r:System.Core.dll `
     /r:System.Drawing.dll `
     /r:System.Web.Extensions.dll `
     /r:System.Windows.Forms.dll `
-    "$srcPath"
+    "$srcPath" `
+    "$agpSrcPath" `
+    "$agpPanelSrcPath"
 
 if ($LASTEXITCODE -ne 0) {
     throw "csc.exe failed with exit code $LASTEXITCODE"
