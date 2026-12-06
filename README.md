@@ -1,9 +1,9 @@
-# ProxyGuard
+﻿# ProxyGuard
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/wdnmd123-zzz/TunGuard)
-[![Runtime](https://img.shields.io/badge/.NET%20Framework-4.x%20%28Built--in%29-512BD4?style=flat-square)](https://github.com/wdnmd123-zzz/TunGuard)
-[![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20External-16A34A?style=flat-square)](https://github.com/wdnmd123-zzz/TunGuard)
-[![Release](https://img.shields.io/github/v/release/wdnmd123-zzz/TunGuard?style=flat-square&label=Release)](https://github.com/wdnmd123-zzz/TunGuard/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/wdnmd123-zzz/ProxyGuard)
+[![Runtime](https://img.shields.io/badge/.NET%20Framework-4.x%20%28Built--in%29-512BD4?style=flat-square)](https://github.com/wdnmd123-zzz/ProxyGuard)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20External-16A34A?style=flat-square)](https://github.com/wdnmd123-zzz/ProxyGuard)
+[![Release](https://img.shields.io/github/v/release/wdnmd123-zzz/ProxyGuard?style=flat-square&label=Release)](https://github.com/wdnmd123-zzz/ProxyGuard/releases)
 
 轻量级 Windows (x64) 系统托盘工具，包含两大能力：
 
@@ -179,7 +179,7 @@ ProxyGuard 支持三种防护执行模式，可在控制面板随时切换：
 
 ### 1. 获取程序（下载 Release 或本地编译）
 
-- **方式一（推荐）**：直接前往 [GitHub Releases](https://github.com/wdnmd123-zzz/TunGuard/releases) 下载最新构建的 `ProxyGuard.exe`（或 `ProxyGuard-vX.Y.Z-win-x64.zip`）与 `SHA256SUMS.txt`；每次推送源码更新到 `main` 分支都会由 GitHub Actions 自动构建并发布新版本。后续升级可直接在控制面板左下角点击 **「检查更新」 → 「一键更新」** 自动完成校验替换与重启。
+- **方式一（推荐）**：直接前往 [GitHub Releases](https://github.com/wdnmd123-zzz/ProxyGuard/releases) 下载最新构建的 `ProxyGuard.exe`（或 `ProxyGuard-vX.Y.Z-win-x64.zip`）与 `SHA256SUMS.txt`；每次推送源码更新到 `main` 分支都会由 GitHub Actions 自动构建并发布新版本。后续升级可直接在控制面板左下角点击 **「检查更新」 → 「一键更新」** 自动完成校验替换与重启。
 - **方式二（本地编译）**：在项目根目录运行：
 
 ```powershell

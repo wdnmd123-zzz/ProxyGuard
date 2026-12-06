@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -11627,11 +11627,11 @@ namespace ProxyGuard
     {
         public const string RepoOwner = "wdnmd123-zzz";
         public const string RepoName = "ProxyGuard";
-        public const string RepoUrl = "https://github.com/wdnmd123-zzz/TunGuard";
-        public const string ReleasesUrl = "https://github.com/wdnmd123-zzz/TunGuard/releases";
+        public const string RepoUrl = "https://github.com/wdnmd123-zzz/ProxyGuard";
+        public const string ReleasesUrl = "https://github.com/wdnmd123-zzz/ProxyGuard/releases";
 
-        private const string LatestReleaseApiUrl = "https://api.github.com/repos/wdnmd123-zzz/TunGuard/releases/latest";
-        private const string LatestReleaseWebUrl = "https://github.com/wdnmd123-zzz/TunGuard/releases/latest";
+        private const string LatestReleaseApiUrl = "https://api.github.com/repos/wdnmd123-zzz/ProxyGuard/releases/latest";
+        private const string LatestReleaseWebUrl = "https://github.com/wdnmd123-zzz/ProxyGuard/releases/latest";
         private const string ReleaseAssetExeName = "ProxyGuard.exe";
         private const string ReleaseAssetChecksumName = "SHA256SUMS.txt";
         private const int ApiTimeoutMs = 10000;
