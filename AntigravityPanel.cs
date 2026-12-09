@@ -12,6 +12,7 @@ namespace ProxyGuard
     {
         public string ConfigPath;
         public string InitialClientDir;
+        public bool FeatureEnabled = true;
         public bool PatchGuardEnabled;
         public Func<NodeGuardConfig> LoadConfig;
         public Action<NodeGuardConfig> OnConfigApplied;
@@ -38,6 +39,15 @@ namespace ProxyGuard
 
         private readonly IosScrollHostPanel _scroll;
         private readonly TableLayoutPanel _cards;
+
+        // ---- Feature switch and disabled notice
+        private readonly IosCardLayoutPanel _featureCard;
+        private readonly TableLayoutPanel _featureHeaderRow;
+        private readonly FlowLayoutPanel _featureToggleFlow;
+        private readonly IosToggleSwitch _chkFeatureEnabled;
+        private readonly Label _lblFeatureSub;
+        private readonly IosPillBadge _badgeFeatureState;
+        private readonly IosStatusBanner _disabledBanner;
 
         // ---- Card 1: client & patch management
         private readonly IosCardLayoutPanel _clientCard;
@@ -109,6 +119,7 @@ namespace ProxyGuard
         private AntigravityPatchStatus _lastStatus;
         private AntigravityProxySettings _loadedSettings;
         private string _clientDir;
+        private volatile bool _featureEnabled;
         private bool _suppressEvents;
         private bool _pendingRestart;
         // PID of the client that was running when _pendingRestart was raised. Used to
@@ -128,6 +139,7 @@ namespace ProxyGuard
         {
             _ctx = context != null ? context : new AntigravityPanelContext();
             _clientDir = _ctx.InitialClientDir != null ? _ctx.InitialClientDir : string.Empty;
+            _featureEnabled = _ctx.FeatureEnabled;
 
             _fontTitle = IosTheme.CreateFont(9.5f, FontStyle.Bold);
             _fontBold = IosTheme.CreateFont(9f, FontStyle.Bold);
@@ -155,7 +167,7 @@ namespace ProxyGuard
             _cards.AutoSize = true;
             _cards.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             _cards.ColumnCount = 1;
-            _cards.RowCount = 3;
+            _cards.RowCount = 5;
             _cards.Margin = new Padding(0);
             _cards.Padding = new Padding(0);
             _cards.BackColor = IosTheme.CanvasBg;
@@ -163,6 +175,85 @@ namespace ProxyGuard
             _cards.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             _cards.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             _cards.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _cards.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _cards.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            // ================= Feature switch and disabled notice =================
+            _featureCard = new IosCardLayoutPanel();
+            _featureCard.Dock = DockStyle.Fill;
+            _featureCard.AutoSize = true;
+            _featureCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _featureCard.ColumnCount = 1;
+            _featureCard.RowCount = 1;
+            _featureCard.Padding = new Padding(14, 8, 14, 10);
+            _featureCard.Margin = new Padding(0, 0, 0, 7);
+            _featureCard.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            _featureCard.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _featureHeaderRow = new TableLayoutPanel();
+            _featureHeaderRow.Dock = DockStyle.Fill;
+            _featureHeaderRow.AutoSize = true;
+            _featureHeaderRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _featureHeaderRow.ColumnCount = 2;
+            _featureHeaderRow.RowCount = 1;
+            _featureHeaderRow.BackColor = IosTheme.CardBg;
+            _featureHeaderRow.Margin = new Padding(0);
+            _featureHeaderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            _featureHeaderRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _featureHeaderRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _featureToggleFlow = new FlowLayoutPanel();
+            _featureToggleFlow.AutoSize = true;
+            _featureToggleFlow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _featureToggleFlow.Anchor = AnchorStyles.Left;
+            _featureToggleFlow.WrapContents = false;
+            _featureToggleFlow.BackColor = IosTheme.CardBg;
+            _featureToggleFlow.Margin = new Padding(0);
+
+            _chkFeatureEnabled = new IosToggleSwitch();
+            _chkFeatureEnabled.Text = "启用 Antigravity Proxy";
+            _chkFeatureEnabled.Font = _fontTitle;
+            _chkFeatureEnabled.Compact = false;
+            _chkFeatureEnabled.Checked = _featureEnabled;
+            _chkFeatureEnabled.Margin = new Padding(0, 1, 10, 0);
+            _chkFeatureEnabled.ConfirmToggle = OnConfirmToggleFeature;
+            _chkFeatureEnabled.CheckedChanged += OnFeatureToggle;
+
+            _lblFeatureSub = new Label();
+            _lblFeatureSub.Text = "管理客户端补丁、代理配置与后台自动补丁守护";
+            _lblFeatureSub.AutoSize = true;
+            _lblFeatureSub.Font = _fontHint;
+            _lblFeatureSub.ForeColor = IosTheme.TextTertiary;
+            _lblFeatureSub.BackColor = IosTheme.CardBg;
+            _lblFeatureSub.Anchor = AnchorStyles.Left;
+            _lblFeatureSub.Margin = new Padding(0, 4, 0, 0);
+
+            _badgeFeatureState = new IosPillBadge();
+            _badgeFeatureState.Font = _fontBadge;
+            _badgeFeatureState.Anchor = AnchorStyles.Right;
+            _badgeFeatureState.Margin = new Padding(8, 0, 0, 0);
+
+            _featureToggleFlow.Controls.Add(_chkFeatureEnabled);
+            _featureToggleFlow.Controls.Add(_lblFeatureSub);
+            _featureHeaderRow.Controls.Add(_featureToggleFlow, 0, 0);
+            _featureHeaderRow.Controls.Add(_badgeFeatureState, 1, 0);
+            _featureCard.Controls.Add(_featureHeaderRow, 0, 0);
+            _cards.Controls.Add(_featureCard, 0, 0);
+
+            _disabledBanner = new IosStatusBanner();
+            _disabledBanner.Text = "Antigravity Proxy 已关闭：已停止后台补丁守护与页面操作（不会删除已部署的补丁文件）";
+            _disabledBanner.Tone = IosStatusTone.Warning;
+            _disabledBanner.OuterBackColor = IosTheme.CanvasBg;
+            _disabledBanner.Height = 34;
+            _disabledBanner.Dock = DockStyle.Fill;
+            _disabledBanner.Visible = !_featureEnabled;
+            _disabledBanner.Margin = _featureEnabled ? Padding.Empty : new Padding(0, 0, 0, 7);
+            _toolTip.SetToolTip(_disabledBanner,
+                "已停止页面管理操作、状态自动刷新与后台自动补丁守护。\r\n" +
+                "客户端目录中已部署的 version.dll / config.json 未被删除或修改。\r\n" +
+                "如需彻底停用客户端代理，请在开启状态下将代理端口设为 0 并保存，\r\n" +
+                "或手动删除客户端目录中的 version.dll，然后重启 Antigravity 客户端。");
+            _cards.Controls.Add(_disabledBanner, 0, 1);
 
             // ================= Card 1: client & patch management =================
             _clientCard = new IosCardLayoutPanel();
@@ -351,7 +442,7 @@ namespace ProxyGuard
             _clientCard.Controls.Add(_lblClientDetail, 0, 3);
             _clientCard.Controls.Add(_clientActions, 0, 4);
             _clientCard.Controls.Add(_chkPatchGuard, 0, 5);
-            _cards.Controls.Add(_clientCard, 0, 0);
+            _cards.Controls.Add(_clientCard, 0, 2);
 
             // ================= Card 2: proxy connection =================
             _proxyCard = new IosCardLayoutPanel();
@@ -563,7 +654,7 @@ namespace ProxyGuard
             _proxyCard.Controls.Add(_lblPortNote, 0, 3);
             _proxyCard.Controls.Add(_authFlow, 0, 4);
             _proxyCard.Controls.Add(_proxyActionFlow, 0, 5);
-            _cards.Controls.Add(_proxyCard, 0, 1);
+            _cards.Controls.Add(_proxyCard, 0, 3);
 
             // ================= Card 3: local proxy scan =================
             _scanCard = new IosCardLayoutPanel();
@@ -626,7 +717,7 @@ namespace ProxyGuard
             _scanCard.Controls.Add(_lblScanHeader, 0, 0);
             _scanCard.Controls.Add(_scanTopFlow, 0, 1);
             _scanCard.Controls.Add(_scanFlow, 0, 2);
-            _cards.Controls.Add(_scanCard, 0, 2);
+            _cards.Controls.Add(_scanCard, 0, 4);
 
             _scroll.Controls.Add(_cards);
             Controls.Add(_scroll, 0, 0);
@@ -637,6 +728,7 @@ namespace ProxyGuard
 
             IosTheme.ThemeChanged += OnThemeChanged;
             VisibleChanged += OnVisibleChanged;
+            ApplyFeatureEnabledState(false);
             ApplyTheme();
         }
 
@@ -644,6 +736,10 @@ namespace ProxyGuard
         {
             get
             {
+                if (!_featureEnabled)
+                {
+                    return false;
+                }
                 AntigravityProxySettings loaded = _loadedSettings;
                 if (loaded == null)
                 {
@@ -683,7 +779,7 @@ namespace ProxyGuard
 
         public void ActivatePanel()
         {
-            if (IsDisposed)
+            if (IsDisposed || !_featureEnabled)
             {
                 return;
             }
@@ -698,7 +794,7 @@ namespace ProxyGuard
             {
                 BeginInvoke((Action)delegate
                 {
-                    if (!IsDisposed && Visible)
+                    if (!IsDisposed && Visible && _featureEnabled)
                     {
                         RefreshStatusAsync(_lastStatus == null);
                     }
@@ -708,6 +804,138 @@ namespace ProxyGuard
             {
                 RefreshStatusAsync(_lastStatus == null);
             }
+        }
+
+        // ------------------------------------------------------------------ feature switch
+        private bool OnConfirmToggleFeature(bool nextChecked)
+        {
+            if (nextChecked)
+            {
+                return true;
+            }
+            string msg = "确认关闭 Antigravity Proxy？\r\n\r\n" +
+                "1. 关闭后将立即停止 Antigravity Proxy 页面的管理操作、状态自动刷新及后台自动补丁守护，不再自动恢复补丁或弹出重启提醒。\r\n\r\n" +
+                "2. 不会自动删除或修改 Antigravity 客户端目录中已部署的 version.dll 与 config.json，客户端现有补丁与代理配置保持原样。\r\n\r\n" +
+                "3. 如需彻底停用客户端代理，请在开启状态下将代理端口设为 0 并保存（或手动删除客户端目录中的 version.dll），然后重启 Antigravity 客户端。";
+            if (HasUnsavedChanges)
+            {
+                msg += "\r\n\r\n当前代理连接表单中存在未保存的修改，关闭后将还原为已保存的值。";
+            }
+            return MessageBox.Show(FindForm(), msg, "确认关闭 Antigravity Proxy",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        private void OnFeatureToggle(object sender, EventArgs e)
+        {
+            if (_suppressEvents)
+            {
+                return;
+            }
+            bool enabled = _chkFeatureEnabled.Checked;
+            NodeGuardConfig cfg = _ctx.LoadConfig != null ? _ctx.LoadConfig() : null;
+            NodeGuardConfig next = (cfg != null ? cfg : new NodeGuardConfig()).CloneNormalized();
+            next.AntigravityProxyEnabled = enabled;
+            if (string.IsNullOrEmpty(next.AntigravityClientDir) && !string.IsNullOrEmpty(_clientDir))
+            {
+                next.AntigravityClientDir = _clientDir;
+            }
+            try
+            {
+                if (!string.IsNullOrEmpty(_ctx.ConfigPath))
+                {
+                    NodeGuardConfigStore.Save(_ctx.ConfigPath, next);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("AGP", "保存 Antigravity Proxy 总开关失败: " + ex.Message);
+                _suppressEvents = true;
+                try
+                {
+                    _chkFeatureEnabled.Checked = _featureEnabled;
+                }
+                finally
+                {
+                    _suppressEvents = false;
+                }
+                MessageBox.Show(FindForm(), "无法保存 Antigravity Proxy 总开关，已保留原状态。\r\n" + ex.Message,
+                    "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            _featureEnabled = enabled;
+            if (_ctx.OnConfigApplied != null)
+            {
+                _ctx.OnConfigApplied(next);
+            }
+            ApplyFeatureEnabledState(true);
+            AppLogger.Info("AGP", enabled ? "Antigravity Proxy 已启用" : "Antigravity Proxy 已关闭，已停止页面操作与后台自动补丁守护");
+        }
+
+        public void SyncFromConfig(NodeGuardConfig cfg)
+        {
+            if (IsDisposed || cfg == null)
+            {
+                return;
+            }
+            string clientDir = cfg.AntigravityClientDir != null ? cfg.AntigravityClientDir : string.Empty;
+            bool refreshStatus = _featureEnabled != cfg.AntigravityProxyEnabled ||
+                !string.Equals(_clientDir, clientDir, StringComparison.OrdinalIgnoreCase);
+            _suppressEvents = true;
+            try
+            {
+                _featureEnabled = cfg.AntigravityProxyEnabled;
+                _chkFeatureEnabled.Checked = _featureEnabled;
+                _chkPatchGuard.Checked = cfg.AntigravityPatchGuardEnabled;
+                _clientDir = clientDir;
+                ApplyFeatureEnabledState(refreshStatus);
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+        }
+
+        private void ApplyFeatureEnabledState(bool refreshStatus)
+        {
+            UpdateFeatureBadge();
+            _disabledBanner.Visible = !_featureEnabled;
+            _disabledBanner.Margin = _featureEnabled ? Padding.Empty : new Padding(0, 0, 0, 7);
+            _clientCard.Enabled = _featureEnabled;
+            _proxyCard.Enabled = _featureEnabled;
+            _scanCard.Enabled = _featureEnabled;
+            if (!_featureEnabled)
+            {
+                _statusTimer.Stop();
+                if (_lastStatus == null)
+                {
+                    _lblClientDir.Text = string.IsNullOrEmpty(_clientDir)
+                        ? "客户端目录: 未检测（功能已关闭）" : ("客户端目录: " + _clientDir);
+                    _toolTip.SetToolTip(_lblClientDir, string.IsNullOrEmpty(_clientDir)
+                        ? "Antigravity Proxy 已关闭，开启上方总开关后将自动检测客户端目录" : _clientDir);
+                    SetBadge(_badgePatch, "补丁: 已停用", IosTheme.SecondaryFill, IosTheme.TextSecondary);
+                    SetBadge(_badgeConfig, "配置: 已停用", IosTheme.SecondaryFill, IosTheme.TextSecondary);
+                    _lblClientDetail.Text = "Antigravity Proxy 已关闭，开启上方总开关后将读取客户端状态";
+                    SetDetailTone(DetailTone.Muted);
+                }
+                // HasUnsavedChanges intentionally reports false while disabled.
+                // Reload the saved values directly, including after a config hot reload.
+                if (_loadedSettings != null)
+                {
+                    LoadProxyForm(_loadedSettings);
+                }
+            }
+            else if (Visible && refreshStatus)
+            {
+                _statusTimer.Start();
+                RefreshStatusAsync(true);
+            }
+        }
+
+        private void UpdateFeatureBadge()
+        {
+            SetBadge(_badgeFeatureState, _featureEnabled ? "已启用" : "已关闭",
+                _featureEnabled ? IosTheme.GreenSoft : IosTheme.SecondaryFill,
+                _featureEnabled ? IosTheme.GreenText : IosTheme.TextSecondary);
         }
 
         // ------------------------------------------------------------------ presets
@@ -751,7 +979,7 @@ namespace ProxyGuard
 
         private void RefreshStatusAsync(bool manual)
         {
-            if (IsDisposed)
+            if (IsDisposed || !_featureEnabled)
             {
                 return;
             }
@@ -764,6 +992,7 @@ namespace ProxyGuard
                 _lblClientDetail.Text = "正在读取客户端状态...";
                 SetDetailTone(DetailTone.Muted);
             }
+            string clientDir = _clientDir;
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 AntigravityPatchStatus st = null;
@@ -771,7 +1000,11 @@ namespace ProxyGuard
                 string dir = null;
                 try
                 {
-                    dir = ResolveDir();
+                    if (!_featureEnabled || IsDisposed)
+                    {
+                        return;
+                    }
+                    dir = _manager.ResolveClientDir(clientDir);
                     if (!string.IsNullOrEmpty(dir))
                     {
                         st = _manager.GetStatus(dir);
@@ -788,6 +1021,14 @@ namespace ProxyGuard
                 }
                 Post(delegate
                 {
+                    if (!_featureEnabled || !string.Equals(_clientDir, clientDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        _clientDir = dir;
+                    }
                     ApplyStatus(dir, st, ps);
                 });
             });
@@ -795,7 +1036,7 @@ namespace ProxyGuard
 
         private void ApplyStatus(string dir, AntigravityPatchStatus st, AntigravityProxySettings ps)
         {
-            if (IsDisposed)
+            if (IsDisposed || !_featureEnabled)
             {
                 return;
             }
@@ -1443,6 +1684,7 @@ namespace ProxyGuard
             {
                 return;
             }
+            bool wasSuppressed = _suppressEvents;
             _suppressEvents = true;
             try
             {
@@ -1454,7 +1696,7 @@ namespace ProxyGuard
             }
             finally
             {
-                _suppressEvents = false;
+                _suppressEvents = wasSuppressed;
             }
             UpdatePortHint();
         }
@@ -1855,7 +2097,7 @@ namespace ProxyGuard
             {
                 return;
             }
-            if (!Visible)
+            if (!Visible || !_featureEnabled)
             {
                 _statusTimer.Stop();
             }
@@ -1869,7 +2111,7 @@ namespace ProxyGuard
 
         private void OnStatusTimerTick(object sender, EventArgs e)
         {
-            if (!Visible || IsDisposed)
+            if (!Visible || IsDisposed || !_featureEnabled)
             {
                 return;
             }
@@ -1886,9 +2128,20 @@ namespace ProxyGuard
             _scroll.ApplyTheme(IosTheme.CanvasBg);
             _cards.BackColor = IosTheme.CanvasBg;
 
+            ApplyCardTheme(_featureCard);
             ApplyCardTheme(_clientCard);
             ApplyCardTheme(_proxyCard);
             ApplyCardTheme(_scanCard);
+
+            _featureHeaderRow.BackColor = IosTheme.CardBg;
+            _featureToggleFlow.BackColor = IosTheme.CardBg;
+            ApplyLabelTheme(_lblFeatureSub, IosTheme.TextTertiary, IosTheme.CardBg);
+            _chkFeatureEnabled.BackColor = Color.Transparent;
+            _chkFeatureEnabled.TextColor = IosTheme.TextPrimary;
+            _chkFeatureEnabled.Invalidate();
+            UpdateFeatureBadge();
+            _disabledBanner.OuterBackColor = IosTheme.CanvasBg;
+            _disabledBanner.Invalidate();
 
             ApplyLabelTheme(_lblClientHeader, IosTheme.TextPrimary, IosTheme.CardBg);
             ApplyLabelTheme(_lblProxyHeader, IosTheme.TextPrimary, IosTheme.CardBg);

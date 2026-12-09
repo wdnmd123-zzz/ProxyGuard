@@ -85,6 +85,8 @@ ProxyGuard 支持三种防护执行模式，可在控制面板随时切换：
 
 控制面板顶部切换到 **`Antigravity Proxy`** 面板即可使用（与节点守护共用同一窗口与主题）。
 
+页面顶部的 **「启用 Antigravity Proxy」** 总开关默认开启。关闭时会弹出二次确认，并显示常驻提示条：停止页面管理操作、状态自动刷新与后台自动补丁守护，但不会删除或修改客户端已部署的 `version.dll` / `config.json`；未保存的代理表单修改会还原。若需彻底停用客户端代理，请在开启状态下将代理端口设为 `0` 并保存（或手动删除客户端目录中的 `version.dll`），然后重启 Antigravity 客户端。
+
 ### 1. 客户端与补丁
 
 - **客户端目录自动识别**：优先使用已保存目录，其次 `%LOCALAPPDATA%\Programs\antigravity`、`%ProgramFiles%\Antigravity`；仅接受包含 `Antigravity.exe` 的目录，也可手动 **「选择目录...」**。
@@ -235,6 +237,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 | `logDirectory` | `""` | 自定义日志存放目录；留空时默认使用程序同目录 `logs\` |
 | `themeMode` | `"system"` | 外观主题：`system` / `light` / `dark` |
 | `antigravityClientDir` | `""` | Antigravity 客户端目录；留空时自动检测 |
+| `antigravityProxyEnabled` | `true` | Antigravity Proxy 总开关；关闭时停止页面操作、状态自动刷新与后台补丁守护，不删除已部署的客户端文件 |
 | `antigravityPatchGuardEnabled` | `true` | 是否启用 Antigravity 后台自动补丁守护 |
 | `customAppPaths` | `{}`（可选） | 用户在「路径管理...」中添加的自定义目录或 `.exe` 路径映射 |
 | `discoveredAppPaths` | `{}`（可选） | 运行时自动发现的受控程序路径缓存（失效路径会自动清理） |

@@ -254,6 +254,7 @@ namespace ProxyGuard
         public string LogDirectory { get; set; }
         public string ThemeMode { get; set; }
         public string AntigravityClientDir { get; set; }
+        public bool AntigravityProxyEnabled { get; set; }
         public bool AntigravityPatchGuardEnabled { get; set; }
         public Dictionary<string, List<string>> CustomAppPaths { get; set; }
         public Dictionary<string, List<string>> DiscoveredAppPaths { get; set; }
@@ -274,6 +275,7 @@ namespace ProxyGuard
             LogDirectory = string.Empty;
             ThemeMode = IosTheme.ThemeModeSystem;
             AntigravityClientDir = string.Empty;
+            AntigravityProxyEnabled = true;
             AntigravityPatchGuardEnabled = true;
             CustomAppPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             DiscoveredAppPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -323,6 +325,7 @@ namespace ProxyGuard
             copy.LogDirectory = LogDirectory != null ? LogDirectory.Trim() : string.Empty;
             copy.ThemeMode = IosTheme.NormalizeThemeMode(ThemeMode);
             copy.AntigravityClientDir = AntigravityClientDir != null ? AntigravityClientDir.Trim() : string.Empty;
+            copy.AntigravityProxyEnabled = AntigravityProxyEnabled;
             copy.AntigravityPatchGuardEnabled = AntigravityPatchGuardEnabled;
 
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -673,6 +676,10 @@ namespace ProxyGuard
             {
                 cfg.AntigravityClientDir = val.ToString();
             }
+            if (TryGetBoolIgnoreCase(obj, "antigravityProxyEnabled", out parsedBool))
+            {
+                cfg.AntigravityProxyEnabled = parsedBool;
+            }
             if (TryGetBoolIgnoreCase(obj, "antigravityPatchGuardEnabled", out parsedBool))
             {
                 cfg.AntigravityPatchGuardEnabled = parsedBool;
@@ -774,6 +781,7 @@ namespace ProxyGuard
             sb.Append("  \"logDirectory\": ").Append(EscapeJsonString(cfg.LogDirectory)).AppendLine(",");
             sb.Append("  \"themeMode\": ").Append(EscapeJsonString(cfg.ThemeMode)).AppendLine(",");
             sb.Append("  \"antigravityClientDir\": ").Append(EscapeJsonString(cfg.AntigravityClientDir)).AppendLine(",");
+            sb.Append("  \"antigravityProxyEnabled\": ").Append(cfg.AntigravityProxyEnabled ? "true" : "false").AppendLine(",");
             sb.Append("  \"antigravityPatchGuardEnabled\": ").Append(cfg.AntigravityPatchGuardEnabled ? "true" : "false");
 
             bool hasCustom = cfg.CustomAppPaths != null && cfg.CustomAppPaths.Count > 0;
@@ -14686,6 +14694,17 @@ namespace ProxyGuard
             return _selectedFont;
         }
 
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            if (!Enabled)
+            {
+                _hoveredIndex = -1;
+            }
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+
         private void OnAnimTick(object sender, EventArgs e)
         {
             float diff = _selectedIndex - _animIndex;
@@ -14841,6 +14860,10 @@ namespace ProxyGuard
                 Color fg = isSel
                     ? IosTheme.TextPrimary
                     : (_hoveredIndex == i ? IosTheme.TextHover : IosTheme.TextSecondary);
+                if (!Enabled)
+                {
+                    fg = IosTheme.TextTertiary;
+                }
                 TextRenderer.DrawText(
                     g,
                     _segments[i],
@@ -19630,6 +19653,7 @@ namespace ProxyGuard
             AntigravityPanelContext agpCtx = new AntigravityPanelContext();
             agpCtx.ConfigPath = _configPath;
             agpCtx.InitialClientDir = cfg.AntigravityClientDir;
+            agpCtx.FeatureEnabled = cfg.AntigravityProxyEnabled;
             agpCtx.PatchGuardEnabled = cfg.AntigravityPatchGuardEnabled;
             agpCtx.LoadConfig = _configProvider;
             agpCtx.OnConfigApplied = _onApplyNodeConfig;
@@ -20482,6 +20506,15 @@ namespace ProxyGuard
             UpdatePreview();
         }
 
+        public void SyncAntigravitySettings(NodeGuardConfig config)
+        {
+            if (IsDisposed || config == null || _agpPanel == null || _agpPanel.IsDisposed)
+            {
+                return;
+            }
+            _agpPanel.SyncFromConfig(config);
+        }
+
         public void SyncLogDirectory(string configuredDir)
         {
             if (IsDisposed)
@@ -20835,6 +20868,7 @@ namespace ProxyGuard
             if (agpSource != null)
             {
                 draft.AntigravityClientDir = agpSource.AntigravityClientDir;
+                draft.AntigravityProxyEnabled = agpSource.AntigravityProxyEnabled;
                 draft.AntigravityPatchGuardEnabled = agpSource.AntigravityPatchGuardEnabled;
             }
             NodeGuardConfig.CopyNormalizedAppPathMap(_draftCustomAppPaths, draft.CustomAppPaths);
@@ -22087,7 +22121,7 @@ namespace ProxyGuard
             _agpManager = new AntigravityProxyManager();
             _patchGuard = new AntigravityPatchGuard();
             _patchGuard.ClientDirOverride = initCfg != null ? initCfg.AntigravityClientDir : string.Empty;
-            _patchGuard.Enabled = initCfg == null || initCfg.AntigravityPatchGuardEnabled;
+            _patchGuard.Enabled = initCfg == null || (initCfg.AntigravityProxyEnabled && initCfg.AntigravityPatchGuardEnabled);
             _patchGuard.Notice += OnAntigravityPatchNotice;
             _patchGuard.Start();
             ApplyAntigravityStartupState(initCfg);
@@ -22170,12 +22204,15 @@ namespace ProxyGuard
                     IosTheme.SetThemeMode(config.ThemeMode);
                     SyncThemeMenuUi(IosTheme.ConfiguredMode);
                     SyncGuardedAppsUi(config);
+                    SyncAntigravityGuardFromConfig(config);
+                    RefreshAntigravityTrayStatusAsync();
                     _nodeRuleItem.Text = config.GetSummaryText();
                     if (_settingsForm != null && !_settingsForm.IsDisposed)
                     {
                         _settingsForm.SyncGuardedApps(config);
                         _settingsForm.SyncLogDirectory(config.LogDirectory);
                         _settingsForm.SyncThemeMode(config.ThemeMode);
+                        _settingsForm.SyncAntigravitySettings(config);
                     }
                     if (_logViewerForm != null && !_logViewerForm.IsDisposed)
                     {
@@ -22731,12 +22768,22 @@ namespace ProxyGuard
             {
                 return;
             }
+            NodeGuardConfig current = _monitor.CurrentNodeConfig ?? new NodeGuardConfig();
+            if (!current.AntigravityProxyEnabled)
+            {
+                _agpStatusItem.Text = "Antigravity Proxy: 已关闭";
+                return;
+            }
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 string text = "Antigravity Proxy: 未配置";
                 try
                 {
                     NodeGuardConfig c = _monitor.CurrentNodeConfig ?? new NodeGuardConfig();
+                    if (!c.AntigravityProxyEnabled)
+                    {
+                        return;
+                    }
                     string dir = _agpManager.ResolveClientDir(c.AntigravityClientDir);
                     if (!string.IsNullOrEmpty(dir))
                     {
@@ -22773,7 +22820,9 @@ namespace ProxyGuard
                 {
                     if (!_disposed)
                     {
-                        _agpStatusItem.Text = text;
+                        NodeGuardConfig c = _monitor.CurrentNodeConfig;
+                        _agpStatusItem.Text = c != null && !c.AntigravityProxyEnabled
+                            ? "Antigravity Proxy: 已关闭" : text;
                     }
                 });
             });
@@ -22788,6 +22837,11 @@ namespace ProxyGuard
             PostToUi(delegate
             {
                 if (_disposed)
+                {
+                    return;
+                }
+                NodeGuardConfig current = _monitor.CurrentNodeConfig;
+                if (current != null && !current.AntigravityProxyEnabled)
                 {
                     return;
                 }
@@ -22887,8 +22941,9 @@ namespace ProxyGuard
             }
             NodeGuardConfig c = cfg != null ? cfg : (_monitor.CurrentNodeConfig ?? new NodeGuardConfig());
             _patchGuard.ClientDirOverride = c.AntigravityClientDir;
-            _patchGuard.Enabled = c.AntigravityPatchGuardEnabled;
-            if (c.AntigravityPatchGuardEnabled)
+            bool guardOn = c.AntigravityProxyEnabled && c.AntigravityPatchGuardEnabled;
+            _patchGuard.Enabled = guardOn;
+            if (guardOn)
             {
                 _patchGuard.RunCheckNow();
             }
