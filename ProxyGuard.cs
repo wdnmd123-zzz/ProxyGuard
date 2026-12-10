@@ -8776,6 +8776,7 @@ namespace ProxyGuard
         private string _lastBaseSig = string.Empty;
         private string _lastTunSig = string.Empty;
         private string _lastProxyBlockSig = string.Empty;
+        private string _lastSyncError = string.Empty;
 
         private WfpStateSnapshot _snapshot = new WfpStateSnapshot
         {
@@ -9104,78 +9105,140 @@ namespace ProxyGuard
                     List<ResolvedIdentity> mihomoIds = (needBase && effectiveBlockNonTunDns)
                         ? ResolveExeIdentities(safeMihomo)
                         : null;
+                    string syncFailureStage = "FwpmTransactionBegin0";
+                    string syncError = null;
+                    bool transactionStarted = false;
+                    bool transactionCommitted = false;
 
                     try
                     {
                         uint txnRc = FwpmTransactionBegin0(_engine, FWPM_TXN_WRITE);
-                        if (txnRc == 0)
+                        if (txnRc != 0)
                         {
-                            bool ok = true;
+                            syncError = FormatWfpError("FwpmTransactionBegin0", txnRc);
+                        }
+                        else
+                        {
+                            transactionStarted = true;
                             List<ulong> nextBase = _baseFilterIds;
                             List<ulong> nextTun = _tunPermitFilterIds;
                             List<ulong> nextProxy = _proxyBlockFilterIds;
+                            uint filterError;
 
                             if (needBase)
                             {
                                 List<ulong> addedBase = new List<ulong>();
-                                ok = InstallBaseFiltersLocked(targetIds, effectiveBlockNonTunDns, mihomoIds, addedBase);
-                                if (ok)
+                                syncFailureStage = "Base";
+                                if (InstallBaseFiltersLocked(targetIds, effectiveBlockNonTunDns, mihomoIds, addedBase, out filterError))
                                 {
                                     DeleteFilterIdsLocked(_baseFilterIds);
                                     nextBase = addedBase;
                                 }
+                                else
+                                {
+                                    syncError = FormatWfpError("FwpmFilterAdd0 (Base)", filterError);
+                                }
                             }
 
-                            if (ok && needTun)
+                            if (syncError == null && needTun)
                             {
                                 List<ulong> addedTun = new List<ulong>();
+                                syncFailureStage = "TunPermit";
                                 if (shouldPermitTun)
                                 {
-                                    ok = InstallTunPermitFiltersLocked(targetIds, effectiveBlockNonTunDns, tunLuid, addedTun);
+                                    if (!InstallTunPermitFiltersLocked(targetIds, effectiveBlockNonTunDns, tunLuid, addedTun, out filterError))
+                                    {
+                                        syncError = FormatWfpError("FwpmFilterAdd0 (TunPermit)", filterError);
+                                    }
                                 }
-                                if (ok)
+                                if (syncError == null)
                                 {
                                     DeleteFilterIdsLocked(_tunPermitFilterIds);
                                     nextTun = addedTun;
                                 }
                             }
 
-                            if (ok && needProxy)
+                            if (syncError == null && needProxy)
                             {
                                 List<ulong> addedProxy = new List<ulong>();
+                                syncFailureStage = "LocalProxyBlock";
                                 if (shouldBlockLocalProxy)
                                 {
-                                    ok = InstallLocalProxyBlockFiltersLocked(targetIds, safeProxyPorts, addedProxy);
+                                    if (!InstallLocalProxyBlockFiltersLocked(targetIds, safeProxyPorts, addedProxy, out filterError))
+                                    {
+                                        syncError = FormatWfpError("FwpmFilterAdd0 (LocalProxyBlock)", filterError);
+                                    }
                                 }
-                                if (ok)
+                                if (syncError == null)
                                 {
                                     DeleteFilterIdsLocked(_proxyBlockFilterIds);
                                     nextProxy = addedProxy;
                                 }
                             }
 
-                            if (ok && FwpmTransactionCommit0(_engine) == 0)
+                            if (syncError == null)
                             {
-                                _baseFilterIds = nextBase;
-                                _tunPermitFilterIds = nextTun;
-                                _proxyBlockFilterIds = nextProxy;
-                                _lastBaseSig = baseSig;
-                                _lastTunSig = tunSig;
-                                _lastProxyBlockSig = proxySig;
-                            }
-                            else
-                            {
-                                FwpmTransactionAbort0(_engine);
+                                syncFailureStage = "FwpmTransactionCommit0";
+                                uint commitRc = FwpmTransactionCommit0(_engine);
+                                if (commitRc != 0)
+                                {
+                                    syncError = FormatWfpError("FwpmTransactionCommit0", commitRc);
+                                }
+                                else
+                                {
+                                    transactionCommitted = true;
+                                    _baseFilterIds = nextBase;
+                                    _tunPermitFilterIds = nextTun;
+                                    _proxyBlockFilterIds = nextProxy;
+                                    _lastBaseSig = baseSig;
+                                    _lastTunSig = tunSig;
+                                    _lastProxyBlockSig = proxySig;
+                                }
                             }
                         }
                     }
+                    catch (Exception ex)
+                    {
+                        syncError = syncFailureStage + " 异常 (" + ex.GetType().Name + "): " + ex.Message;
+                    }
                     finally
                     {
+                        if (transactionStarted && !transactionCommitted)
+                        {
+                            try
+                            {
+                                uint abortRc = FwpmTransactionAbort0(_engine);
+                                if (abortRc != 0)
+                                {
+                                    string abortError = FormatWfpError("FwpmTransactionAbort0", abortRc);
+                                    syncError = string.IsNullOrEmpty(syncError)
+                                        ? abortError
+                                        : syncError + "; " + abortError;
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                string abortError = "FwpmTransactionAbort0 异常 (" + ex.GetType().Name + "): " + ex.Message;
+                                syncError = string.IsNullOrEmpty(syncError)
+                                    ? abortError
+                                    : syncError + "; " + abortError;
+                            }
+                        }
                         DisposeIdentities(targetIds);
                         DisposeIdentities(mihomoIds);
                     }
+
+                    if (!string.IsNullOrEmpty(syncError))
+                    {
+                        return CreateSyncFailureSnapshotLocked(
+                            syncFailureStage,
+                            syncError,
+                            safeExes.Count,
+                            safePkgs.Count);
+                    }
                 }
 
+                ResetSyncErrorLocked();
                 int totalFilters = _baseFilterIds.Count + _tunPermitFilterIds.Count + _proxyBlockFilterIds.Count;
                 string targetDesc = BuildTargetCountDesc(safeExes.Count, safePkgs.Count, effectiveBlockNonTunDns);
                 string statusText = shouldPermitTun
@@ -9214,6 +9277,7 @@ namespace ProxyGuard
                 _lastBaseSig = string.Empty;
                 _lastTunSig = string.Empty;
                 _lastProxyBlockSig = string.Empty;
+                ResetSyncErrorLocked();
                 return;
             }
 
@@ -9239,6 +9303,7 @@ namespace ProxyGuard
                 _lastBaseSig = string.Empty;
                 _lastTunSig = string.Empty;
                 _lastProxyBlockSig = string.Empty;
+                ResetSyncErrorLocked();
             }
             else
             {
@@ -9246,12 +9311,55 @@ namespace ProxyGuard
             }
         }
 
+        private WfpStateSnapshot CreateSyncFailureSnapshotLocked(
+            string failureStage,
+            string syncError,
+            int exeTargetCount,
+            int packageTargetCount)
+        {
+            string errorKey = failureStage + "|" + syncError;
+            bool shouldLog = !string.Equals(_lastSyncError, errorKey, StringComparison.Ordinal);
+            _lastSyncError = errorKey;
+
+            _snapshot = new WfpStateSnapshot
+            {
+                Enabled = true,
+                Active = false,
+                Degraded = true,
+                BlockingNow = false,
+                DnsGuardActive = false,
+                ExeTargetCount = exeTargetCount,
+                PackageTargetCount = packageTargetCount,
+                ActiveFilterCount = _baseFilterIds.Count + _tunPermitFilterIds.Count + _proxyBlockFilterIds.Count,
+                StatusText = "已降级 (" + syncError + ")"
+            };
+
+            if (shouldLog)
+            {
+                try
+                {
+                    AppLogger.Warn("WFP", "WFP 规则同步失败 [" + failureStage + "]: " + syncError);
+                }
+                catch
+                {
+                }
+            }
+            return _snapshot;
+        }
+
+        private void ResetSyncErrorLocked()
+        {
+            _lastSyncError = string.Empty;
+        }
+
         private bool InstallBaseFiltersLocked(
             List<ResolvedIdentity> targets,
             bool blockNonTunDns,
             List<ResolvedIdentity> mihomoIds,
-            List<ulong> outIds)
+            List<ulong> outIds,
+            out uint errorCode)
         {
+            errorCode = 0;
             for (int i = 0; i < targets.Count; i++)
             {
                 ResolvedIdentity id = targets[i];
@@ -9259,13 +9367,13 @@ namespace ProxyGuard
                 FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
 
                 // Weight 12: PERMIT Loopback (V4 + V6)
-                if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_LOOPBACK, new FWPM_FILTER_CONDITION0[] { idCond, loopbackCond }, outIds))
+                if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_LOOPBACK, new FWPM_FILTER_CONDITION0[] { idCond, loopbackCond }, outIds, out errorCode))
                 {
                     return false;
                 }
 
                 // Weight 1: BLOCK All interfaces fallback (V4 + V6)
-                if (!AddFilterPairV4V6Locked(FWP_ACTION_BLOCK, WEIGHT_BLOCK_ALL, new FWPM_FILTER_CONDITION0[] { idCond }, outIds))
+                if (!AddFilterPairV4V6Locked(FWP_ACTION_BLOCK, WEIGHT_BLOCK_ALL, new FWPM_FILTER_CONDITION0[] { idCond }, outIds, out errorCode))
                 {
                     return false;
                 }
@@ -9277,7 +9385,7 @@ namespace ProxyGuard
                 FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
 
                 // Weight 12: PERMIT Loopback DNS 53 (V4 + V6)
-                if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_LOOPBACK, new FWPM_FILTER_CONDITION0[] { dnsPortCond, loopbackCond }, outIds))
+                if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_LOOPBACK, new FWPM_FILTER_CONDITION0[] { dnsPortCond, loopbackCond }, outIds, out errorCode))
                 {
                     return false;
                 }
@@ -9288,7 +9396,7 @@ namespace ProxyGuard
                     for (int i = 0; i < mihomoIds.Count; i++)
                     {
                         FWPM_FILTER_CONDITION0 mihomoCond = MakeIdentityCondition(mihomoIds[i]);
-                        if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_MIHOMO_DNS, new FWPM_FILTER_CONDITION0[] { mihomoCond, dnsPortCond }, outIds))
+                        if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_MIHOMO_DNS, new FWPM_FILTER_CONDITION0[] { mihomoCond, dnsPortCond }, outIds, out errorCode))
                         {
                             return false;
                         }
@@ -9296,7 +9404,7 @@ namespace ProxyGuard
                 }
 
                 // Weight 1: BLOCK all non-TUN DNS 53 (V4 + V6)
-                if (!AddFilterPairV4V6Locked(FWP_ACTION_BLOCK, WEIGHT_BLOCK_ALL, new FWPM_FILTER_CONDITION0[] { dnsPortCond }, outIds))
+                if (!AddFilterPairV4V6Locked(FWP_ACTION_BLOCK, WEIGHT_BLOCK_ALL, new FWPM_FILTER_CONDITION0[] { dnsPortCond }, outIds, out errorCode))
                 {
                     return false;
                 }
@@ -9309,8 +9417,10 @@ namespace ProxyGuard
             List<ResolvedIdentity> targets,
             bool blockNonTunDns,
             ulong tunLuid,
-            List<ulong> outIds)
+            List<ulong> outIds,
+            out uint errorCode)
         {
+            errorCode = 0;
             IntPtr pLuid = Marshal.AllocHGlobal(sizeof(ulong));
             try
             {
@@ -9321,7 +9431,7 @@ namespace ProxyGuard
                 {
                     FWPM_FILTER_CONDITION0 idCond = MakeIdentityCondition(targets[i]);
                     // Weight 10: PERMIT TUN interface (V4 + V6)
-                    if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_TUN, new FWPM_FILTER_CONDITION0[] { idCond, tunCond }, outIds))
+                    if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_TUN, new FWPM_FILTER_CONDITION0[] { idCond, tunCond }, outIds, out errorCode))
                     {
                         return false;
                     }
@@ -9330,7 +9440,7 @@ namespace ProxyGuard
                 if (blockNonTunDns)
                 {
                     FWPM_FILTER_CONDITION0 dnsPortCond = MakeRemotePortCondition(DNS_PORT);
-                    if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_TUN, new FWPM_FILTER_CONDITION0[] { dnsPortCond, tunCond }, outIds))
+                    if (!AddFilterPairV4V6Locked(FWP_ACTION_PERMIT, WEIGHT_ALLOW_TUN, new FWPM_FILTER_CONDITION0[] { dnsPortCond, tunCond }, outIds, out errorCode))
                     {
                         return false;
                     }
@@ -9347,8 +9457,10 @@ namespace ProxyGuard
         private bool InstallLocalProxyBlockFiltersLocked(
             List<ResolvedIdentity> targets,
             List<ushort> proxyPorts,
-            List<ulong> outIds)
+            List<ulong> outIds,
+            out uint errorCode)
         {
+            errorCode = 0;
             FWPM_FILTER_CONDITION0 loopbackCond = MakeLoopbackCondition();
             for (int p = 0; p < proxyPorts.Count; p++)
             {
@@ -9361,7 +9473,8 @@ namespace ProxyGuard
                         FWP_ACTION_BLOCK,
                         WEIGHT_BLOCK_LOCAL_PROXY,
                         new FWPM_FILTER_CONDITION0[] { idCond, loopbackCond, portCond },
-                        outIds))
+                        outIds,
+                        out errorCode))
                     {
                         return false;
                     }
@@ -9370,17 +9483,23 @@ namespace ProxyGuard
             return true;
         }
 
-        private bool AddFilterPairV4V6Locked(uint actionType, byte weight, FWPM_FILTER_CONDITION0[] conditions, List<ulong> outIds)
+        private bool AddFilterPairV4V6Locked(
+            uint actionType,
+            byte weight,
+            FWPM_FILTER_CONDITION0[] conditions,
+            List<ulong> outIds,
+            out uint errorCode)
         {
+            errorCode = 0;
             ulong idV4;
-            if (!AddSingleFilterLocked(FWPM_LAYER_ALE_AUTH_CONNECT_V4, actionType, weight, conditions, out idV4))
+            if (!AddSingleFilterLocked(FWPM_LAYER_ALE_AUTH_CONNECT_V4, actionType, weight, conditions, out idV4, out errorCode))
             {
                 return false;
             }
             outIds.Add(idV4);
 
             ulong idV6;
-            if (!AddSingleFilterLocked(FWPM_LAYER_ALE_AUTH_CONNECT_V6, actionType, weight, conditions, out idV6))
+            if (!AddSingleFilterLocked(FWPM_LAYER_ALE_AUTH_CONNECT_V6, actionType, weight, conditions, out idV6, out errorCode))
             {
                 return false;
             }
@@ -9393,9 +9512,11 @@ namespace ProxyGuard
             uint actionType,
             byte weight,
             FWPM_FILTER_CONDITION0[] conditions,
-            out ulong filterId)
+            out ulong filterId,
+            out uint errorCode)
         {
             filterId = 0;
+            errorCode = 0;
             int condCount = conditions != null ? conditions.Length : 0;
             int condSize = Marshal.SizeOf(typeof(FWPM_FILTER_CONDITION0));
             IntPtr condPtr = IntPtr.Zero;
@@ -9428,6 +9549,7 @@ namespace ProxyGuard
                 filter.action.filterType = Guid.Empty;
 
                 uint rc = FwpmFilterAdd0(_engine, ref filter, IntPtr.Zero, out filterId);
+                errorCode = rc;
                 return rc == 0;
             }
             finally
@@ -10843,6 +10965,16 @@ namespace ProxyGuard
                         next.WfpExeTargetCount = wfpSnap.ExeTargetCount;
                         next.WfpPackageTargetCount = wfpSnap.PackageTargetCount;
                         next.WfpStatusText = wfpSnap.StatusText ?? string.Empty;
+
+                        if (!shouldKillProcesses && !wfpSnap.Active)
+                        {
+                            _killer.ResetLaunchDetectCache();
+                            killRes = _killer.KillAllNow();
+                            ranFullScan = true;
+                            notifyWfpBlockOnly = false;
+                            wfpBlockedApps = GuardedAppFlags.None;
+                            launchedWhileBlockedApps = GuardedAppFlags.None;
+                        }
                     }
                 }
             }
