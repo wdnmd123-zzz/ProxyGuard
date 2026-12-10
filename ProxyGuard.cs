@@ -13192,8 +13192,36 @@ namespace ProxyGuard
         private const int DWMWA_TEXT_COLOR = 36;
         private const int DWMWCP_ROUND = 2;
 
+        private const int WM_NCACTIVATE = 0x0086;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+        private const uint RDW_FRAME = 0x0010;
+        private const uint RDW_UPDATENOW = 0x0100;
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr hWndInsertAfter,
+            int x,
+            int y,
+            int cx,
+            int cy,
+            uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
@@ -13231,30 +13259,86 @@ namespace ProxyGuard
                 return false;
             }
             bool roundedByDwm = false;
+            bool captionColorSupported = false;
             try
             {
+                IntPtr hwnd = form.Handle;
                 int useDark = _isDark ? 1 : 0;
-                if (DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, 4) != 0)
+                if (DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, 4) != 0)
                 {
-                    DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref useDark, 4);
+                    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref useDark, 4);
                 }
                 if (roundCorners)
                 {
                     int pref = DWMWCP_ROUND;
-                    roundedByDwm = (DwmSetWindowAttribute(form.Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4) == 0);
+                    roundedByDwm = (DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4) == 0);
                 }
                 if (captionColor != Color.Empty)
                 {
                     int cap = ToColorRef(captionColor);
-                    DwmSetWindowAttribute(form.Handle, DWMWA_CAPTION_COLOR, ref cap, 4);
+                    // Windows 11 (22000+) honours an explicit caption colour. Windows 10
+                    // rejects it and relies solely on the immersive-dark-mode flag.
+                    captionColorSupported = (DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref cap, 4) == 0);
                     int txt = ToColorRef(TextPrimary);
-                    DwmSetWindowAttribute(form.Handle, DWMWA_TEXT_COLOR, ref txt, 4);
+                    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref txt, 4);
                 }
+
+                RefreshNonClientFrame(form, captionColorSupported);
             }
             catch
             {
             }
             return roundedByDwm;
+        }
+
+        /// <summary>
+        /// Forces DWM to repaint the non-client (caption) area after the dark-mode
+        /// attributes change. Windows 10 does not repaint it on its own while the window
+        /// is visible, which left the title bar stale until the window was resized.
+        /// </summary>
+        private static void RefreshNonClientFrame(Form form, bool captionColorSupported)
+        {
+            IntPtr hwnd = form.Handle;
+
+            // A hidden or minimized window has no caption to repaint; DWM renders it with
+            // the new attributes as soon as the window is shown or restored.
+            if (!form.Visible || form.WindowState == FormWindowState.Minimized)
+            {
+                return;
+            }
+
+            // An NC-activate round-trip makes the non-client area redraw synchronously.
+            // SendMessage does not change focus or activation.
+            if (GetForegroundWindow() == hwnd)
+            {
+                // Active caption: paint inactive first, then restore the active look.
+                SendMessage(hwnd, WM_NCACTIVATE, IntPtr.Zero, IntPtr.Zero);
+                SendMessage(hwnd, WM_NCACTIVATE, new IntPtr(1), IntPtr.Zero);
+            }
+            else
+            {
+                // Visible but not foreground (e.g. another app window, or a system theme
+                // change while the user is in Settings): toggle to active and back so the
+                // inactive caption repaints, ending in the inactive state.
+                SendMessage(hwnd, WM_NCACTIVATE, new IntPtr(1), IntPtr.Zero);
+                SendMessage(hwnd, WM_NCACTIVATE, IntPtr.Zero, IntPtr.Zero);
+            }
+
+            if (!captionColorSupported)
+            {
+                // Windows 10 path: re-evaluate the frame and repaint it. NOMOVE/NOSIZE/
+                // NOZORDER/NOACTIVATE keep the window rect and focus untouched, so
+                // maximized windows do not shift or lose activation.
+                SetWindowPos(
+                    hwnd,
+                    IntPtr.Zero,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RDW_FRAME | RDW_UPDATENOW);
+            }
         }
 
         public static bool ApplyBorderlessRoundedCorners(Form form, int radiusPx, Color borderColor)
@@ -20262,7 +20346,6 @@ namespace ProxyGuard
             {
             BackColor = IosTheme.CanvasBg;
             ForeColor = IosTheme.TextPrimary;
-            IosTheme.ApplyWindowChrome(this, IosTheme.CanvasBg, true);
 
             _root.BackColor = IosTheme.CanvasBg;
             _navBar.BackColor = IosTheme.CanvasBg;
@@ -20401,6 +20484,11 @@ namespace ProxyGuard
             {
                 EndRedrawFreeze();
             }
+
+            // DWM chrome must be refreshed after WM_SETREDRAW is restored: changing the
+            // immersive-dark-mode attribute while repainting is frozen leaves the caption
+            // stale until the window is resized.
+            IosTheme.ApplyWindowChrome(this, IosTheme.CanvasBg, true);
         }
 
         private IosButton CreateTransferButton(string text, string tooltip)
