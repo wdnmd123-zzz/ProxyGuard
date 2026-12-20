@@ -69,30 +69,52 @@ $brush.Dispose()
 $g.Dispose()
 $bmp.Dispose()
 
-# 2. Compile ProxyGuard.exe (x64, native winexe, zero external dependencies)
-#    payload\version.dll is embedded as the resource "ProxyGuard.payload.version.dll".
-& $csc `
-    /nologo `
-    /target:winexe `
-    /platform:x64 `
-    /optimize+ `
-    /codepage:65001 `
-    /utf8output `
-    "/win32icon:$icoPath" `
-    "/win32manifest:$manifestPath" `
-    "/resource:$payloadDllPath,ProxyGuard.payload.version.dll" `
-    "/out:$exePath" `
-    /r:System.dll `
-    /r:System.Core.dll `
-    /r:System.Drawing.dll `
-    /r:System.Web.Extensions.dll `
-    /r:System.Windows.Forms.dll `
-    "$srcPath" `
-    "$agpSrcPath" `
-    "$agpPanelSrcPath"
+# 2. Compress payload\version.dll with Deflate into a temporary file (cuts EXE size by ~660 KB)
+#    and compile ProxyGuard.exe (x64, native winexe, zero external dependencies).
+#    The compressed DLL is embedded as "ProxyGuard.payload.version.dll.deflate".
+$compressedPayloadPath = Join-Path $env:TEMP ("ProxyGuard_version_" + $PID + ".dll.deflate")
+try {
+    $rawPayload = [System.IO.File]::ReadAllBytes($payloadDllPath)
+    $outFs = [System.IO.File]::Create($compressedPayloadPath)
+    try {
+        $ds = New-Object System.IO.Compression.DeflateStream($outFs, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+        try {
+            $ds.Write($rawPayload, 0, $rawPayload.Length)
+        } finally {
+            $ds.Dispose()
+        }
+    } finally {
+        $outFs.Dispose()
+    }
+    $compressedLen = (Get-Item -LiteralPath $compressedPayloadPath).Length
+    Write-Host ("Compressed payload: {0} -> {1} bytes ({2:P1} saved)" -f $rawPayload.Length, $compressedLen, (1 - ($compressedLen / $rawPayload.Length)))
 
-if ($LASTEXITCODE -ne 0) {
-    throw "csc.exe failed with exit code $LASTEXITCODE"
+    & $csc `
+        /nologo `
+        /target:winexe `
+        /platform:x64 `
+        /optimize+ `
+        /codepage:65001 `
+        /utf8output `
+        "/win32icon:$icoPath" `
+        "/win32manifest:$manifestPath" `
+        "/resource:$compressedPayloadPath,ProxyGuard.payload.version.dll.deflate" `
+        "/out:$exePath" `
+        /r:System.dll `
+        /r:System.Core.dll `
+        /r:System.Drawing.dll `
+        /r:System.Windows.Forms.dll `
+        "$srcPath" `
+        "$agpSrcPath" `
+        "$agpPanelSrcPath"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "csc.exe failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    if (Test-Path -LiteralPath $compressedPayloadPath) {
+        Remove-Item -LiteralPath $compressedPayloadPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "Built successfully: $exePath ($((Get-Item $exePath).Length) bytes)"

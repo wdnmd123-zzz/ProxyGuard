@@ -14,7 +14,6 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -587,118 +586,100 @@ namespace ProxyGuard
 
         public static NodeGuardConfig Deserialize(string json)
         {
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            serializer.MaxJsonLength = 4 * 1024 * 1024;
-            Dictionary<string, object> obj = serializer.DeserializeObject(json) as Dictionary<string, object>;
             NodeGuardConfig cfg = new NodeGuardConfig();
-            if (obj == null)
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return cfg;
+            }
+            JsoncNode obj = JsoncParser.Parse(json);
+            if (obj == null || obj.Kind != JsoncKind.Object)
             {
                 return cfg;
             }
 
-            object val;
+            string parsedStr;
             bool parsedBool;
-            if (TryGetBoolIgnoreCase(obj, "enabled", out parsedBool))
+            JsoncNode val;
+            if (TryGetJsonBoolIgnoreCase(obj, "enabled", out parsedBool))
             {
                 cfg.Enabled = parsedBool;
             }
 
-            if (TryGetIgnoreCase(obj, "proxyGroup", out val) && val != null)
+            if (TryGetJsonStringIgnoreCase(obj, "proxyGroup", out parsedStr))
             {
-                cfg.ProxyGroup = val.ToString();
+                cfg.ProxyGroup = parsedStr;
             }
 
-            if (TryGetIgnoreCase(obj, "matchMode", out val) && val != null)
+            if (TryGetJsonStringIgnoreCase(obj, "matchMode", out parsedStr))
             {
-                cfg.MatchMode = val.ToString();
+                cfg.MatchMode = parsedStr;
             }
 
-            if (TryGetIgnoreCase(obj, "allowedNodes", out val) && val != null)
+            if (TryGetJsonNodeIgnoreCase(obj, "allowedNodes", out val) && val.Kind == JsoncKind.Array && val.Items != null)
             {
-                object[] arr = val as object[];
-                if (arr != null)
+                for (int i = 0; i < val.Items.Count; i++)
                 {
-                    for (int i = 0; i < arr.Length; i++)
+                    string itemStr;
+                    if (TryConvertJsonNodeToString(val.Items[i], out itemStr))
                     {
-                        if (arr[i] != null)
-                        {
-                            cfg.AllowedNodes.Add(arr[i].ToString());
-                        }
-                    }
-                }
-                else
-                {
-                    System.Collections.IList list = val as System.Collections.IList;
-                    if (list != null)
-                    {
-                        for (int i = 0; i < list.Count; i++)
-                        {
-                            if (list[i] != null)
-                            {
-                                cfg.AllowedNodes.Add(list[i].ToString());
-                            }
-                        }
+                        cfg.AllowedNodes.Add(itemStr);
                     }
                 }
             }
 
-            if (TryGetIgnoreCase(obj, "guardedApps", out val) && val != null)
+            if (TryGetJsonNodeIgnoreCase(obj, "guardedApps", out val) && val.Kind == JsoncKind.Object)
             {
-                Dictionary<string, object> appsObj = val as Dictionary<string, object>;
-                if (appsObj != null)
+                if (TryGetJsonBoolIgnoreCase(val, "antigravity", out parsedBool))
                 {
-                    if (TryGetBoolIgnoreCase(appsObj, "antigravity", out parsedBool))
-                    {
-                        cfg.GuardAntigravity = parsedBool;
-                    }
-                    if (TryGetBoolIgnoreCase(appsObj, "chatgpt", out parsedBool))
-                    {
-                        cfg.GuardChatGPT = parsedBool;
-                    }
-                    if (TryGetBoolIgnoreCase(appsObj, "claude", out parsedBool))
-                    {
-                        cfg.GuardClaude = parsedBool;
-                    }
+                    cfg.GuardAntigravity = parsedBool;
+                }
+                if (TryGetJsonBoolIgnoreCase(val, "chatgpt", out parsedBool))
+                {
+                    cfg.GuardChatGPT = parsedBool;
+                }
+                if (TryGetJsonBoolIgnoreCase(val, "claude", out parsedBool))
+                {
+                    cfg.GuardClaude = parsedBool;
                 }
             }
 
-            if (TryGetBoolIgnoreCase(obj, "tunGuardEnabled", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "tunGuardEnabled", out parsedBool))
             {
                 cfg.TunGuardEnabled = parsedBool;
             }
-            if (TryGetBoolIgnoreCase(obj, "wfpEnabled", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "wfpEnabled", out parsedBool))
             {
                 cfg.WfpEnabled = parsedBool;
             }
-            if (TryGetBoolIgnoreCase(obj, "wfpKillOnBlock", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "wfpKillOnBlock", out parsedBool))
             {
                 cfg.WfpKillOnBlock = parsedBool;
             }
-            if (TryGetBoolIgnoreCase(obj, "wfpBlockNonTunDns", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "wfpBlockNonTunDns", out parsedBool))
             {
                 cfg.WfpBlockNonTunDns = parsedBool;
             }
-            if (TryGetBoolIgnoreCase(obj, "popupOnBlock", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "popupOnBlock", out parsedBool))
             {
                 cfg.PopupOnBlock = parsedBool;
             }
-            if (TryGetIgnoreCase(obj, "logDirectory", out val) && val != null)
+            if (TryGetJsonStringIgnoreCase(obj, "logDirectory", out parsedStr))
             {
-                cfg.LogDirectory = val.ToString();
+                cfg.LogDirectory = parsedStr;
             }
-            if (TryGetIgnoreCase(obj, "themeMode", out val) && val != null)
+            if (TryGetJsonStringIgnoreCase(obj, "themeMode", out parsedStr))
             {
-                cfg.ThemeMode = val.ToString();
+                cfg.ThemeMode = parsedStr;
             }
-            if (TryGetIgnoreCase(obj, "antigravityClientDir", out val) && val != null)
+            if (TryGetJsonStringIgnoreCase(obj, "antigravityClientDir", out parsedStr))
             {
-                cfg.AntigravityClientDir = val.ToString();
+                cfg.AntigravityClientDir = parsedStr;
             }
-            if (TryGetBoolIgnoreCase(obj, "antigravityProxyEnabled", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "antigravityProxyEnabled", out parsedBool))
             {
                 cfg.AntigravityProxyEnabled = parsedBool;
             }
-            if (TryGetBoolIgnoreCase(obj, "antigravityPatchGuardEnabled", out parsedBool))
+            if (TryGetJsonBoolIgnoreCase(obj, "antigravityPatchGuardEnabled", out parsedBool))
             {
                 cfg.AntigravityPatchGuardEnabled = parsedBool;
             }
@@ -710,50 +691,34 @@ namespace ProxyGuard
         }
 
         private static void ReadAppPathMapFromObject(
-            Dictionary<string, object> obj,
+            JsoncNode obj,
             string fieldName,
             Dictionary<string, List<string>> target)
         {
-            object val;
-            if (!TryGetIgnoreCase(obj, fieldName, out val) || val == null)
+            JsoncNode pathsObj;
+            if (!TryGetJsonNodeIgnoreCase(obj, fieldName, out pathsObj) ||
+                pathsObj.Kind != JsoncKind.Object ||
+                pathsObj.Members == null)
             {
                 return;
             }
-            Dictionary<string, object> pathsObj = val as Dictionary<string, object>;
-            if (pathsObj == null)
+            for (int m = 0; m < pathsObj.Members.Count; m++)
             {
-                return;
-            }
-            foreach (KeyValuePair<string, object> kv in pathsObj)
-            {
-                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null)
+                KeyValuePair<string, JsoncNode> kv = pathsObj.Members[m];
+                if (string.IsNullOrWhiteSpace(kv.Key) ||
+                    kv.Value == null ||
+                    kv.Value.Kind != JsoncKind.Array ||
+                    kv.Value.Items == null)
                 {
                     continue;
                 }
-                List<string> pathList = new List<string>();
-                object[] arr = kv.Value as object[];
-                if (arr != null)
+                List<string> pathList = new List<string>(kv.Value.Items.Count);
+                for (int i = 0; i < kv.Value.Items.Count; i++)
                 {
-                    for (int i = 0; i < arr.Length; i++)
+                    string itemStr;
+                    if (TryConvertJsonNodeToString(kv.Value.Items[i], out itemStr))
                     {
-                        if (arr[i] != null)
-                        {
-                            pathList.Add(arr[i].ToString());
-                        }
-                    }
-                }
-                else
-                {
-                    System.Collections.IList list = kv.Value as System.Collections.IList;
-                    if (list != null)
-                    {
-                        for (int i = 0; i < list.Count; i++)
-                        {
-                            if (list[i] != null)
-                            {
-                                pathList.Add(list[i].ToString());
-                            }
-                        }
+                        pathList.Add(itemStr);
                     }
                 }
                 if (pathList.Count > 0)
@@ -857,22 +822,70 @@ namespace ProxyGuard
             sb.Append("  }");
         }
 
-        private static bool TryGetBoolIgnoreCase(Dictionary<string, object> dict, string key, out bool result)
+        private static bool TryGetJsonNodeIgnoreCase(JsoncNode obj, string key, out JsoncNode value)
         {
-            result = false;
-            object val;
-            if (!TryGetIgnoreCase(dict, key, out val) || val == null)
+            value = obj != null ? obj.GetIgnoreCase(key) : null;
+            if (value == null || value.Kind == JsoncKind.Null)
+            {
+                value = null;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryConvertJsonNodeToString(JsoncNode node, out string result)
+        {
+            if (node == null || node.Kind == JsoncKind.Null)
+            {
+                result = null;
+                return false;
+            }
+            if (node.Kind == JsoncKind.String)
+            {
+                result = node.StringValue ?? string.Empty;
+                return true;
+            }
+            if (node.Kind == JsoncKind.Number)
+            {
+                result = node.NumberText ?? string.Empty;
+                return true;
+            }
+            if (node.Kind == JsoncKind.Bool)
+            {
+                result = node.BoolValue ? "true" : "false";
+                return true;
+            }
+            result = null;
+            return false;
+        }
+
+        private static bool TryGetJsonStringIgnoreCase(JsoncNode obj, string key, out string result)
+        {
+            result = null;
+            JsoncNode node;
+            if (!TryGetJsonNodeIgnoreCase(obj, key, out node))
             {
                 return false;
             }
-            if (val is bool)
+            return TryConvertJsonNodeToString(node, out result);
+        }
+
+        private static bool TryGetJsonBoolIgnoreCase(JsoncNode obj, string key, out bool result)
+        {
+            result = false;
+            JsoncNode node;
+            if (!TryGetJsonNodeIgnoreCase(obj, key, out node))
             {
-                result = (bool)val;
+                return false;
+            }
+            if (node.Kind == JsoncKind.Bool)
+            {
+                result = node.BoolValue;
                 return true;
             }
-            if (val is string)
+            if (node.Kind == JsoncKind.String)
             {
-                return bool.TryParse((string)val, out result);
+                return bool.TryParse(node.StringValue, out result);
             }
             return false;
         }
@@ -911,24 +924,6 @@ namespace ProxyGuard
             }
             sb.Append('"');
             return sb.ToString();
-        }
-
-        private static bool TryGetIgnoreCase(Dictionary<string, object> dict, string key, out object value)
-        {
-            if (dict.TryGetValue(key, out value))
-            {
-                return true;
-            }
-            foreach (KeyValuePair<string, object> kv in dict)
-            {
-                if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = kv.Value;
-                    return true;
-                }
-            }
-            value = null;
-            return false;
         }
 
         private static string ReadFileWithRetry(string path)
@@ -978,7 +973,6 @@ namespace ProxyGuard
         public const string LogFilePrefix = "ProxyGuard-";
         public const string LogFileExtension = ".log";
         private const int MaxQueueSize = 4096;
-        private const int MaxRecentEntries = 1000;
 
         private struct QueuedWrite
         {
@@ -990,7 +984,6 @@ namespace ProxyGuard
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         private static readonly object LockObj = new object();
         private static readonly Queue<QueuedWrite> WriteQueue = new Queue<QueuedWrite>(64);
-        private static readonly Queue<LogEntry> RecentEntries = new Queue<LogEntry>(128);
         private static readonly AutoResetEvent WriteSignal = new AutoResetEvent(false);
         private static readonly ManualResetEvent DrainedSignal = new ManualResetEvent(true);
         private static readonly ManualResetEvent StopSignal = new ManualResetEvent(false);
@@ -1087,7 +1080,7 @@ namespace ProxyGuard
                 if (!_started)
                 {
                     _started = true;
-                    _writerThread = new Thread(WriterLoop)
+                    _writerThread = new Thread(WriterLoop, 262144)
                     {
                         Name = "ProxyGuardLogWriter",
                         IsBackground = true,
@@ -1467,7 +1460,7 @@ namespace ProxyGuard
                 if (!_started)
                 {
                     _started = true;
-                    _writerThread = new Thread(WriterLoop)
+                    _writerThread = new Thread(WriterLoop, 262144)
                     {
                         Name = "ProxyGuardLogWriter",
                         IsBackground = true,
@@ -1475,12 +1468,6 @@ namespace ProxyGuard
                     };
                     _writerThread.Start();
                 }
-
-                if (RecentEntries.Count >= MaxRecentEntries)
-                {
-                    RecentEntries.Dequeue();
-                }
-                RecentEntries.Enqueue(entry);
 
                 if (WriteQueue.Count < MaxQueueSize)
                 {
@@ -2033,6 +2020,7 @@ namespace ProxyGuard
         private const int CONNECT_TIMEOUT_MS = 180;
         private const int READ_TIMEOUT_MS = 350;
         private const int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+        private const int MAX_RETAINED_KA_BUFFER_BYTES = 65536;
         private const int RULES_CACHE_TTL_MS = 60000;
         private const int RULES_ERROR_CACHE_TTL_MS = 3000;
 
@@ -2091,8 +2079,8 @@ namespace ProxyGuard
 
         // Reusable watchdog hot-path connection & buffers (guarded by _kaLock)
         private PersistentConnection _kaConn;
-        private readonly MemoryStream _kaHeaderAndBodyMs = new MemoryStream(8192);
-        private readonly MemoryStream _kaChunkMs = new MemoryStream(4096);
+        private MemoryStream _kaHeaderAndBodyMs = new MemoryStream(8192);
+        private MemoryStream _kaChunkMs = new MemoryStream(4096);
         private readonly StringBuilder _kaReqSb = new StringBuilder(192);
         private readonly List<string> _evalChainBuf = new List<string>(8);
         private readonly HashSet<string> _evalVisitedBuf = new HashSet<string>(StringComparer.Ordinal);
@@ -2717,6 +2705,24 @@ namespace ProxyGuard
             catch
             {
                 return false;
+            }
+            finally
+            {
+                TrimKeepAliveBuffersIfOversized();
+            }
+        }
+
+        private void TrimKeepAliveBuffersIfOversized()
+        {
+            if (_kaHeaderAndBodyMs.Capacity > MAX_RETAINED_KA_BUFFER_BYTES)
+            {
+                _kaHeaderAndBodyMs.Dispose();
+                _kaHeaderAndBodyMs = new MemoryStream(8192);
+            }
+            if (_kaChunkMs.Capacity > MAX_RETAINED_KA_BUFFER_BYTES)
+            {
+                _kaChunkMs.Dispose();
+                _kaChunkMs = new MemoryStream(4096);
             }
         }
 
@@ -3987,31 +3993,24 @@ namespace ProxyGuard
             }
             try
             {
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                serializer.MaxJsonLength = MAX_RESPONSE_BYTES;
-                Dictionary<string, object> root = serializer.DeserializeObject(proxiesJson) as Dictionary<string, object>;
-                if (root == null)
+                JsoncNode root = JsoncParser.Parse(proxiesJson);
+                if (root == null || root.Kind != JsoncKind.Object)
                 {
                     return null;
                 }
 
-                object proxiesObj;
-                if (!root.TryGetValue("proxies", out proxiesObj))
+                JsoncNode proxiesNode = root.Get("proxies");
+                if (proxiesNode == null || proxiesNode.Kind != JsoncKind.Object || proxiesNode.Members == null)
                 {
                     return null;
                 }
 
-                Dictionary<string, object> proxiesDict = proxiesObj as Dictionary<string, object>;
-                if (proxiesDict == null)
+                Dictionary<string, ClashProxyEntry> result = new Dictionary<string, ClashProxyEntry>(proxiesNode.Members.Count, StringComparer.Ordinal);
+                for (int i = 0; i < proxiesNode.Members.Count; i++)
                 {
-                    return null;
-                }
-
-                Dictionary<string, ClashProxyEntry> result = new Dictionary<string, ClashProxyEntry>(proxiesDict.Count, StringComparer.Ordinal);
-                foreach (KeyValuePair<string, object> kv in proxiesDict)
-                {
-                    Dictionary<string, object> item = kv.Value as Dictionary<string, object>;
-                    if (item == null)
+                    KeyValuePair<string, JsoncNode> kv = proxiesNode.Members[i];
+                    JsoncNode item = kv.Value;
+                    if (item == null || item.Kind != JsoncKind.Object)
                     {
                         continue;
                     }
@@ -4019,31 +4018,28 @@ namespace ProxyGuard
                     ClashProxyEntry entry = new ClashProxyEntry();
                     entry.Name = kv.Key;
 
-                    object typeObj;
-                    if (item.TryGetValue("type", out typeObj) && typeObj != null)
+                    JsoncNode typeNode = item.Get("type");
+                    if (typeNode != null && typeNode.Kind == JsoncKind.String)
                     {
-                        entry.Type = typeObj.ToString();
+                        entry.Type = typeNode.StringValue;
                     }
 
-                    object nowObj;
-                    if (item.TryGetValue("now", out nowObj) && nowObj != null)
+                    JsoncNode nowNode = item.Get("now");
+                    if (nowNode != null && nowNode.Kind == JsoncKind.String)
                     {
-                        entry.Now = nowObj.ToString();
+                        entry.Now = nowNode.StringValue;
                     }
 
-                    object allObj;
-                    if (item.TryGetValue("all", out allObj) && allObj != null)
+                    JsoncNode allNode = item.Get("all");
+                    if (allNode != null && allNode.Kind == JsoncKind.Array && allNode.Items != null)
                     {
-                        object[] allArr = allObj as object[];
-                        if (allArr != null)
+                        entry.All = new List<string>(allNode.Items.Count);
+                        for (int j = 0; j < allNode.Items.Count; j++)
                         {
-                            entry.All = new List<string>(allArr.Length);
-                            for (int i = 0; i < allArr.Length; i++)
+                            JsoncNode elem = allNode.Items[j];
+                            if (elem != null && elem.Kind == JsoncKind.String)
                             {
-                                if (allArr[i] != null)
-                                {
-                                    entry.All.Add(allArr[i].ToString());
-                                }
+                                entry.All.Add(elem.StringValue);
                             }
                         }
                     }
@@ -4584,6 +4580,14 @@ namespace ProxyGuard
         private static readonly object ProfileCacheLock = new object();
         private static readonly Dictionary<string, CachedProfileFile> ProfileFileCache =
             new Dictionary<string, CachedProfileFile>(StringComparer.OrdinalIgnoreCase);
+
+        public static void ClearCache()
+        {
+            lock (ProfileCacheLock)
+            {
+                ProfileFileCache.Clear();
+            }
+        }
 
         public static ClashCatalogData LoadAll(string clashVergeConfigDir, ClashSnapshot liveSnapshot)
         {
@@ -6991,8 +6995,16 @@ namespace ProxyGuard
         private readonly HashSet<string> _customChatGptExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _customClaudeExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        private static readonly long TargetVerifyTtlTicks = TimeSpan.FromSeconds(30).Ticks;
         private volatile TargetMatchRules _matchRules = TargetMatchRules.Empty;
         private bool _cacheDirty;
+        private long _targetsVersion = 1;
+        private long _cachedTargetsVersion;
+        private GuardedAppFlags _cachedTargetsApps;
+        private long _cachedTargetsVerifyTicks;
+        private List<string> _cachedExePaths;
+        private List<string> _cachedPkgFamilies;
+        private List<string> _cachedMihomoPaths;
 
         public bool HasDirtyCache
         {
@@ -7036,6 +7048,7 @@ namespace ProxyGuard
                 if (PruneUnmatchedPathsLocked(_antigravityPaths, GuardedAppFlags.Antigravity, rules)) _cacheDirty = true;
                 if (PruneUnmatchedPathsLocked(_chatGptPaths, GuardedAppFlags.ChatGPT, rules)) _cacheDirty = true;
                 if (PruneUnmatchedPathsLocked(_claudePaths, GuardedAppFlags.Claude, rules)) _cacheDirty = true;
+                _targetsVersion++;
             }
         }
 
@@ -7081,6 +7094,7 @@ namespace ProxyGuard
                 {
                     _cacheDirty = true;
                 }
+                _targetsVersion++;
             }
         }
 
@@ -7225,6 +7239,7 @@ namespace ProxyGuard
                 {
                     RebuildMatchRulesLocked();
                 }
+                _targetsVersion++;
             }
         }
 
@@ -7332,6 +7347,10 @@ namespace ProxyGuard
                     {
                         RebuildMatchRulesLocked();
                     }
+                    if (changed || rulesChanged)
+                    {
+                        _targetsVersion++;
+                    }
                 }
                 return changed;
             }
@@ -7345,6 +7364,7 @@ namespace ProxyGuard
                     if (_mihomoPaths.Add(norm))
                     {
                         changed = true;
+                        _targetsVersion++;
                     }
                 }
                 return changed;
@@ -7369,6 +7389,10 @@ namespace ProxyGuard
                                     changed = true;
                                 }
                             }
+                            if (changed)
+                            {
+                                _targetsVersion++;
+                            }
                         }
                     }
                 }
@@ -7383,38 +7407,63 @@ namespace ProxyGuard
             out List<string> packageFamilies,
             out List<string> mihomoPaths)
         {
-            HashSet<string> exeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            HashSet<string> pkgSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            HashSet<string> mihomoSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
+            long nowTicks = DateTime.UtcNow.Ticks;
             lock (_lock)
             {
+                if (_cachedExePaths != null &&
+                    _cachedTargetsVersion == _targetsVersion &&
+                    _cachedTargetsApps == enabledApps &&
+                    (nowTicks - _cachedTargetsVerifyTicks) < TargetVerifyTtlTicks)
+                {
+                    exePaths = _cachedExePaths;
+                    packageFamilies = _cachedPkgFamilies;
+                    mihomoPaths = _cachedMihomoPaths;
+                    return;
+                }
+
+                HashSet<string> exeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> pkgSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> mihomoSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool pruned = false;
+
                 if ((enabledApps & GuardedAppFlags.Antigravity) != 0)
                 {
-                    if (CopyExistingFilesLocked(_antigravityPaths, exeSet)) _cacheDirty = true;
+                    if (CopyExistingFilesLocked(_antigravityPaths, exeSet)) { _cacheDirty = true; pruned = true; }
                     CopyExistingFilesLocked(_customAntigravityExes, exeSet);
                 }
                 if ((enabledApps & GuardedAppFlags.ChatGPT) != 0)
                 {
-                    if (CopyExistingFilesLocked(_chatGptPaths, exeSet)) _cacheDirty = true;
+                    if (CopyExistingFilesLocked(_chatGptPaths, exeSet)) { _cacheDirty = true; pruned = true; }
                     CopyExistingFilesLocked(_customChatGptExes, exeSet);
                     foreach (string p in _chatGptPackages) pkgSet.Add(p);
                 }
                 if ((enabledApps & GuardedAppFlags.Claude) != 0)
                 {
-                    if (CopyExistingFilesLocked(_claudePaths, exeSet)) _cacheDirty = true;
+                    if (CopyExistingFilesLocked(_claudePaths, exeSet)) { _cacheDirty = true; pruned = true; }
                     CopyExistingFilesLocked(_customClaudeExes, exeSet);
                     foreach (string p in _claudePackages) pkgSet.Add(p);
                 }
-                CopyExistingFilesLocked(_mihomoPaths, mihomoSet);
-            }
+                if (CopyExistingFilesLocked(_mihomoPaths, mihomoSet)) { pruned = true; }
 
-            exePaths = new List<string>(exeSet);
-            exePaths.Sort(StringComparer.OrdinalIgnoreCase);
-            packageFamilies = new List<string>(pkgSet);
-            packageFamilies.Sort(StringComparer.OrdinalIgnoreCase);
-            mihomoPaths = new List<string>(mihomoSet);
-            mihomoPaths.Sort(StringComparer.OrdinalIgnoreCase);
+                if (pruned)
+                {
+                    _targetsVersion++;
+                }
+
+                exePaths = new List<string>(exeSet);
+                exePaths.Sort(StringComparer.OrdinalIgnoreCase);
+                packageFamilies = new List<string>(pkgSet);
+                packageFamilies.Sort(StringComparer.OrdinalIgnoreCase);
+                mihomoPaths = new List<string>(mihomoSet);
+                mihomoPaths.Sort(StringComparer.OrdinalIgnoreCase);
+
+                _cachedTargetsVersion = _targetsVersion;
+                _cachedTargetsApps = enabledApps;
+                _cachedTargetsVerifyTicks = nowTicks;
+                _cachedExePaths = exePaths;
+                _cachedPkgFamilies = packageFamilies;
+                _cachedMihomoPaths = mihomoPaths;
+            }
         }
 
         public AppPathDiagnostics GetDiagnostics()
@@ -9921,6 +9970,7 @@ namespace ProxyGuard
         private volatile uint _lastKnownTunIfIndex;
 
         private Thread _watchdogThread;
+        private TargetMatchRules _lastAppliedKillerRules;
         private readonly ManualResetEvent _stopEvent = new ManualResetEvent(false);
         private readonly AutoResetEvent _wakeEvent = new AutoResetEvent(false);
         private long _lastAccessDeniedLogTicks;
@@ -10200,7 +10250,7 @@ namespace ProxyGuard
             EnsureConfigWatcher();
 
             // 4. Dedicated high-priority watchdog & event-processing thread (immune to UI loops & NSI deadlocks)
-            _watchdogThread = new Thread(WatchdogLoop)
+            _watchdogThread = new Thread(WatchdogLoop, 262144)
             {
                 Name = "ProxyGuardWatchdog",
                 IsBackground = true,
@@ -10884,7 +10934,12 @@ namespace ProxyGuard
 
             // Process kill runs if WFP is disabled/degraded (fail-safe fallback) or user enabled KillOnBlock
             bool shouldKillProcesses = !nodeCfg.WfpEnabled || nodeCfg.WfpKillOnBlock || !wfpSnap.Active;
-            _killer.SetMatchRules(_pathResolver.GetMatchRules());
+            TargetMatchRules currentRules = _pathResolver.GetMatchRules();
+            if (!ReferenceEquals(_lastAppliedKillerRules, currentRules))
+            {
+                _killer.SetMatchRules(currentRules);
+                _lastAppliedKillerRules = currentRules;
+            }
             bool appsExpanded = _killer.SetEnabledApps(guardedApps);
             KillResult killRes = default(KillResult);
             bool notifyWfpBlockOnly = false;
@@ -13460,17 +13515,15 @@ namespace ProxyGuard
                     json = sr.ReadToEnd();
                 }
 
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                serializer.MaxJsonLength = 2 * 1024 * 1024;
-                Dictionary<string, object> obj = serializer.DeserializeObject(json) as Dictionary<string, object>;
-                if (obj == null)
+                JsoncNode obj = JsoncParser.Parse(json);
+                if (obj == null || obj.Kind != JsoncKind.Object)
                 {
                     error = "GitHub 返回数据格式无效";
                     shouldFallback = true;
                     return false;
                 }
 
-                string tagName = GetDictString(obj, "tag_name");
+                string tagName = GetJsonString(obj, "tag_name");
                 Version remoteVersion;
                 if (!TryParseVersionTag(tagName, out remoteVersion))
                 {
@@ -13479,48 +13532,44 @@ namespace ProxyGuard
                     return false;
                 }
 
-                string htmlUrl = GetDictString(obj, "html_url");
+                string htmlUrl = GetJsonString(obj, "html_url");
                 if (string.IsNullOrWhiteSpace(htmlUrl))
                 {
                     htmlUrl = RepoUrl + "/releases/tag/" + Uri.EscapeDataString(tagName);
                 }
 
-                string body = GetDictString(obj, "body") ?? string.Empty;
+                string body = GetJsonString(obj, "body") ?? string.Empty;
                 string exeUrl = null;
                 long exeSize = 0;
                 string checksumUrl = null;
                 bool checksumAssetPresent = false;
 
-                object assetsVal;
-                if (TryGetDictValue(obj, "assets", out assetsVal) && assetsVal != null)
+                JsoncNode assetsNode = obj.GetIgnoreCase("assets");
+                if (assetsNode != null && assetsNode.Kind == JsoncKind.Array && assetsNode.Items != null)
                 {
-                    System.Collections.IEnumerable assetList = assetsVal as System.Collections.IEnumerable;
-                    if (assetList != null)
+                    for (int i = 0; i < assetsNode.Items.Count; i++)
                     {
-                        foreach (object item in assetList)
+                        JsoncNode asset = assetsNode.Items[i];
+                        if (asset == null || asset.Kind != JsoncKind.Object)
                         {
-                            Dictionary<string, object> asset = item as Dictionary<string, object>;
-                            if (asset == null)
-                            {
-                                continue;
-                            }
-                            string name = GetDictString(asset, "name");
-                            string dlUrl = GetDictString(asset, "browser_download_url");
-                            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dlUrl))
-                            {
-                                continue;
-                            }
+                            continue;
+                        }
+                        string name = GetJsonString(asset, "name");
+                        string dlUrl = GetJsonString(asset, "browser_download_url");
+                        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dlUrl))
+                        {
+                            continue;
+                        }
 
-                            if (string.Equals(name, ReleaseAssetExeName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                exeUrl = dlUrl;
-                                exeSize = GetDictLong(asset, "size");
-                            }
-                            else if (string.Equals(name, ReleaseAssetChecksumName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                checksumUrl = dlUrl;
-                                checksumAssetPresent = true;
-                            }
+                        if (string.Equals(name, ReleaseAssetExeName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            exeUrl = dlUrl;
+                            exeSize = GetJsonLong(asset, "size");
+                        }
+                        else if (string.Equals(name, ReleaseAssetChecksumName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            checksumUrl = dlUrl;
+                            checksumAssetPresent = true;
                         }
                     }
                 }
@@ -13903,49 +13952,64 @@ namespace ProxyGuard
             return ex != null ? ex.Message : "网络错误";
         }
 
-        private static bool TryGetDictValue(Dictionary<string, object> dict, string key, out object value)
+        private static string GetJsonString(JsoncNode obj, string key)
         {
-            if (dict.TryGetValue(key, out value))
+            if (obj == null)
             {
-                return true;
+                return null;
             }
-            foreach (KeyValuePair<string, object> kv in dict)
+            JsoncNode node = obj.GetIgnoreCase(key);
+            if (node == null || node.Kind == JsoncKind.Null)
             {
-                if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = kv.Value;
-                    return true;
-                }
+                return null;
             }
-            value = null;
-            return false;
-        }
-
-        private static string GetDictString(Dictionary<string, object> dict, string key)
-        {
-            object val;
-            if (TryGetDictValue(dict, key, out val) && val != null)
+            if (node.Kind == JsoncKind.String)
             {
-                return val.ToString();
+                return node.StringValue;
+            }
+            if (node.Kind == JsoncKind.Number)
+            {
+                return node.NumberText;
+            }
+            if (node.Kind == JsoncKind.Bool)
+            {
+                return node.BoolValue ? "true" : "false";
             }
             return null;
         }
 
-        private static long GetDictLong(Dictionary<string, object> dict, string key)
+        private static long GetJsonLong(JsoncNode obj, string key)
         {
-            object val;
-            if (!TryGetDictValue(dict, key, out val) || val == null)
+            if (obj == null)
             {
                 return 0;
             }
-            try
-            {
-                return Convert.ToInt64(val);
-            }
-            catch
+            JsoncNode node = obj.GetIgnoreCase(key);
+            if (node == null)
             {
                 return 0;
             }
+            long v;
+            if (node.Kind == JsoncKind.Number && !string.IsNullOrEmpty(node.NumberText))
+            {
+                if (long.TryParse(node.NumberText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v))
+                {
+                    return v;
+                }
+                double d;
+                if (double.TryParse(node.NumberText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d))
+                {
+                    return (long)d;
+                }
+            }
+            else if (node.Kind == JsoncKind.String && !string.IsNullOrEmpty(node.StringValue))
+            {
+                if (long.TryParse(node.StringValue, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v))
+                {
+                    return v;
+                }
+            }
+            return 0;
         }
     }
 
@@ -23869,9 +23933,12 @@ namespace ProxyGuard
         private readonly Font _boldMenuFont;
         private readonly IosMenuRenderer _menuRenderer;
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
         private readonly EventWaitHandle _pingEvent;
-        private readonly ManualResetEvent _pingStop = new ManualResetEvent(false);
-        private readonly Thread _pingThread;
+        private RegisteredWaitHandle _pingWaitHandle;
+        private readonly System.Threading.Timer _memoryTrimTimer;
 
         private ControlPanelForm _settingsForm;
         private LogViewerForm _logViewerForm;
@@ -23982,11 +24049,12 @@ namespace ProxyGuard
 
             // Listen for duplicate-launch ping so clicking the desktop shortcut shows status
             _pingEvent = CreatePingEvent(pingEventName);
-            _pingThread = new Thread(PingListenerLoop) { IsBackground = true, Name = "PingListener" };
-            _pingThread.Start();
+            _pingWaitHandle = ThreadPool.RegisterWaitForSingleObject(_pingEvent, OnPingSignaled, null, -1, false);
+            _memoryTrimTimer = new System.Threading.Timer(OnMemoryTrimTimer, null, Timeout.Infinite, Timeout.Infinite);
 
             SystemEvents.SessionEnding += OnSessionEnding;
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+            ScheduleMemoryTrim(6000);
         }
 
         private static EventWaitHandle CreatePingEvent(string name)
@@ -24011,32 +24079,65 @@ namespace ProxyGuard
             }
         }
 
-        private void PingListenerLoop()
+        private void OnPingSignaled(object state, bool timedOut)
         {
-            WaitHandle[] handles = new WaitHandle[] { _pingEvent, _pingStop };
-            while (!_disposed)
+            if (_disposed || timedOut)
             {
-                int idx;
-                try
-                {
-                    idx = WaitHandle.WaitAny(handles);
-                }
-                catch (ObjectDisposedException)
-                {
-                    break;
-                }
+                return;
+            }
+            AppLogger.Info("APP", "收到重复启动唤醒信号，弹出托盘状态气泡");
+            PostToUi(delegate
+            {
+                ShowStatusBalloon("ProxyGuard 已在后台运行");
+                // Bring the control panel to the foreground (restoring it if minimized).
+                OpenNodeSettingsWindow();
+            });
+        }
 
-                if (idx != 0 || _disposed)
-                {
-                    break;
-                }
-                AppLogger.Info("APP", "收到重复启动唤醒信号，弹出托盘状态气泡");
-                PostToUi(delegate
-                {
-                    ShowStatusBalloon("ProxyGuard 已在后台运行");
-                    // Bring the control panel to the foreground (restoring it if minimized).
-                    OpenNodeSettingsWindow();
-                });
+        private void ScheduleMemoryTrim(int delayMs)
+        {
+            if (_disposed || _memoryTrimTimer == null)
+            {
+                return;
+            }
+            try
+            {
+                _memoryTrimTimer.Change(delayMs, Timeout.Infinite);
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnMemoryTrimTimer(object state)
+        {
+            if (_disposed || _settingsForm != null || _logViewerForm != null || _alertForm != null)
+            {
+                return;
+            }
+            try
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                    System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            }
+            catch
+            {
+            }
+            try
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
+            }
+            catch
+            {
+            }
+            try
+            {
+                SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
+            }
+            catch
+            {
             }
         }
 
@@ -24400,6 +24501,10 @@ namespace ProxyGuard
                     _currentAlertApps = GuardedAppFlags.None;
                 }
                 form.Dispose();
+                if (!_disposed)
+                {
+                    ScheduleMemoryTrim(1500);
+                }
             };
             form.ShowOrUpdate(payload, false);
         }
@@ -24575,6 +24680,11 @@ namespace ProxyGuard
                     RefreshAntigravityTrayStatusAsync();
                 }
                 form.Dispose();
+                ClashProfileCatalog.ClearCache();
+                if (!_disposed)
+                {
+                    ScheduleMemoryTrim(1500);
+                }
             };
             form.Show();
             form.Activate();
@@ -24835,6 +24945,10 @@ namespace ProxyGuard
                     _logViewerForm = null;
                 }
                 form.Dispose();
+                if (!_disposed)
+                {
+                    ScheduleMemoryTrim(1500);
+                }
             };
             form.Show();
             form.Activate();
@@ -25049,7 +25163,27 @@ namespace ProxyGuard
                 {
                     SystemEvents.SessionEnding -= OnSessionEnding;
                     SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-                    _pingStop.Set();
+                    if (_memoryTrimTimer != null)
+                    {
+                        try
+                        {
+                            _memoryTrimTimer.Dispose();
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (_pingWaitHandle != null)
+                    {
+                        try
+                        {
+                            _pingWaitHandle.Unregister(null);
+                        }
+                        catch
+                        {
+                        }
+                        _pingWaitHandle = null;
+                    }
                     if (_patchGuard != null)
                     {
                         try
@@ -25104,12 +25238,6 @@ namespace ProxyGuard
                     AppLogger.Info("APP", "ProxyGuard 资源已清理完毕，退出运行");
                     AppLogger.Shutdown();
 
-                    bool pingExited = true;
-                    if (_pingThread != null && _pingThread.IsAlive)
-                    {
-                        pingExited = _pingThread.Join(500);
-                    }
-
                     if (_trayIcon != null)
                     {
                         _trayIcon.Visible = false;
@@ -25132,10 +25260,9 @@ namespace ProxyGuard
                         _menuFont.Dispose();
                     }
 
-                    if (pingExited)
+                    if (_pingEvent != null)
                     {
                         _pingEvent.Dispose();
-                        _pingStop.Dispose();
                     }
                 }
             }

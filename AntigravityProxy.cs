@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -86,6 +87,29 @@ namespace ProxyGuard
             for (int i = 0; i < Members.Count; i++)
             {
                 if (string.Equals(Members[i].Key, name, StringComparison.Ordinal))
+                {
+                    return Members[i].Value;
+                }
+            }
+            return null;
+        }
+
+        public JsoncNode GetIgnoreCase(string name)
+        {
+            if (Kind != JsoncKind.Object || Members == null || name == null)
+            {
+                return null;
+            }
+            for (int i = 0; i < Members.Count; i++)
+            {
+                if (string.Equals(Members[i].Key, name, StringComparison.Ordinal))
+                {
+                    return Members[i].Value;
+                }
+            }
+            for (int i = 0; i < Members.Count; i++)
+            {
+                if (string.Equals(Members[i].Key, name, StringComparison.OrdinalIgnoreCase))
                 {
                     return Members[i].Value;
                 }
@@ -301,18 +325,31 @@ namespace ProxyGuard
         private string ParseString()
         {
             _pos++; // opening quote
-            StringBuilder sb = new StringBuilder();
+            int start = _pos;
+            StringBuilder sb = null;
             while (_pos < _text.Length)
             {
                 char c = _text[_pos++];
                 if (c == '"')
                 {
+                    if (sb == null)
+                    {
+                        return _text.Substring(start, _pos - start - 1);
+                    }
                     return sb.ToString();
                 }
                 if (c != '\\')
                 {
-                    sb.Append(c);
+                    if (sb != null)
+                    {
+                        sb.Append(c);
+                    }
                     continue;
+                }
+                if (sb == null)
+                {
+                    sb = new StringBuilder((_pos - start) + 16);
+                    sb.Append(_text, start, _pos - start - 1);
                 }
                 if (_pos >= _text.Length)
                 {
@@ -698,65 +735,181 @@ namespace ProxyGuard
     // =====================================================================================
     internal sealed class AntigravityProxyManager
     {
-        public const string PayloadResourceName = "ProxyGuard.payload.version.dll";
+        public const string PayloadResourceName = "ProxyGuard.payload.version.dll.deflate";
+        private const string LegacyPayloadResourceName = "ProxyGuard.payload.version.dll";
+        private const int MaxMetaCacheEntries = 8;
+
+        private sealed class CachedFileMeta
+        {
+            public long LastWriteTicks;
+            public long Length;
+            public bool HasSha;
+            public string Sha256;
+            public bool HasMachine;
+            public int? PeMachine;
+        }
+
+        private sealed class CachedConfigValidation
+        {
+            public long LastWriteTicks;
+            public long Length;
+            public bool Valid;
+            public string Error;
+        }
 
         private static readonly object PayloadLock = new object();
-        private static byte[] _payloadBytes;
-        private static bool _payloadLoaded;
+        private static bool _payloadMetaLoaded;
+        private static bool _payloadAvailable;
         private static string _payloadSha;
+        private static int? _payloadMachine;
 
-        public static byte[] GetPayloadBytes()
+        private static readonly object MetaCacheLock = new object();
+        private static readonly Dictionary<string, CachedFileMeta> FileMetaCache =
+            new Dictionary<string, CachedFileMeta>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, CachedConfigValidation> ConfigValidationCache =
+            new Dictionary<string, CachedConfigValidation>(StringComparer.OrdinalIgnoreCase);
+
+        private static Stream OpenPayloadStream()
+        {
+            Assembly asm = Assembly.GetExecutingAssembly();
+            Stream compressed = asm.GetManifestResourceStream(PayloadResourceName);
+            if (compressed != null)
+            {
+                try
+                {
+                    return new DeflateStream(compressed, CompressionMode.Decompress, false);
+                }
+                catch
+                {
+                    compressed.Dispose();
+                    throw;
+                }
+            }
+            return asm.GetManifestResourceStream(LegacyPayloadResourceName);
+        }
+
+        private static void EnsurePayloadMetadata()
         {
             lock (PayloadLock)
             {
-                if (_payloadLoaded)
+                if (_payloadMetaLoaded)
                 {
-                    return _payloadBytes;
+                    return;
                 }
-                _payloadLoaded = true;
+                _payloadMetaLoaded = true;
+                _payloadAvailable = false;
+                _payloadSha = null;
+                _payloadMachine = null;
                 try
                 {
-                    Assembly asm = Assembly.GetExecutingAssembly();
-                    using (Stream s = asm.GetManifestResourceStream(PayloadResourceName))
+                    using (Stream s = OpenPayloadStream())
                     {
-                        if (s != null)
+                        if (s == null)
                         {
-                            using (MemoryStream ms = new MemoryStream())
-                            {
-                                byte[] buf = new byte[81920];
-                                int n;
-                                while ((n = s.Read(buf, 0, buf.Length)) > 0)
-                                {
-                                    ms.Write(buf, 0, n);
-                                }
-                                _payloadBytes = ms.ToArray();
-                                _payloadSha = Sha256Hex(_payloadBytes);
-                            }
+                            return;
                         }
+                        byte[] buf = new byte[16384];
+                        byte[] head = new byte[4096];
+                        int headLen = 0;
+                        using (SHA256 sha = SHA256.Create())
+                        {
+                            int n;
+                            while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (headLen < head.Length)
+                                {
+                                    int copy = Math.Min(n, head.Length - headLen);
+                                    Buffer.BlockCopy(buf, 0, head, headLen, copy);
+                                    headLen += copy;
+                                }
+                                sha.TransformBlock(buf, 0, n, null, 0);
+                            }
+                            sha.TransformFinalBlock(new byte[0], 0, 0);
+                            _payloadSha = BytesToHex(sha.Hash);
+                        }
+                        _payloadMachine = ReadPeMachine(head, headLen);
+                        _payloadAvailable = !string.IsNullOrEmpty(_payloadSha);
                     }
                 }
                 catch
                 {
-                    _payloadBytes = null;
+                    _payloadAvailable = false;
                     _payloadSha = null;
+                    _payloadMachine = null;
                 }
-                return _payloadBytes;
+            }
+        }
+
+        private static bool TryWritePayloadToTempFile(string tempPath, out string writtenSha)
+        {
+            writtenSha = null;
+            using (Stream s = OpenPayloadStream())
+            {
+                if (s == null)
+                {
+                    return false;
+                }
+                byte[] buf = new byte[16384];
+                using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (SHA256 sha = SHA256.Create())
+                {
+                    int n;
+                    while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        fs.Write(buf, 0, n);
+                        sha.TransformBlock(buf, 0, n, null, 0);
+                    }
+                    sha.TransformFinalBlock(new byte[0], 0, 0);
+                    writtenSha = BytesToHex(sha.Hash);
+                }
+            }
+            return true;
+        }
+
+        public static byte[] GetPayloadBytes()
+        {
+            try
+            {
+                using (Stream s = OpenPayloadStream())
+                {
+                    if (s == null)
+                    {
+                        return null;
+                    }
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            ms.Write(buf, 0, n);
+                        }
+                        return ms.ToArray();
+                    }
+                }
+            }
+            catch
+            {
+                return null;
             }
         }
 
         public static string GetPayloadSha()
         {
-            GetPayloadBytes();
+            EnsurePayloadMetadata();
             lock (PayloadLock)
             {
-                return _payloadSha;
+                return _payloadAvailable ? _payloadSha : null;
             }
         }
 
         public static int? GetPayloadMachine()
         {
-            byte[] bytes = GetPayloadBytes();
-            return bytes != null ? ReadPeMachine(bytes) : null;
+            EnsurePayloadMetadata();
+            lock (PayloadLock)
+            {
+                return _payloadAvailable ? _payloadMachine : null;
+            }
         }
 
         public static List<string> FindClientDirs()
@@ -834,7 +987,188 @@ namespace ProxyGuard
             return detected.Count > 0 ? detected[0] : null;
         }
 
+        internal static bool TryGetFileStamp(string path, out long writeTicks, out long length)
+        {
+            writeTicks = 0;
+            length = -1;
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (!fi.Exists)
+                {
+                    return false;
+                }
+                writeTicks = fi.LastWriteTimeUtc.Ticks;
+                length = fi.Length;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static int? GetCachedPeMachine(string path)
+        {
+            long writeTicks;
+            long length;
+            if (!TryGetFileStamp(path, out writeTicks, out length))
+            {
+                return null;
+            }
+            lock (MetaCacheLock)
+            {
+                CachedFileMeta entry;
+                if (FileMetaCache.TryGetValue(path, out entry) &&
+                    entry.LastWriteTicks == writeTicks &&
+                    entry.Length == length &&
+                    entry.HasMachine)
+                {
+                    return entry.PeMachine;
+                }
+            }
+            int? machine = ReadPeMachine(path);
+            lock (MetaCacheLock)
+            {
+                if (FileMetaCache.Count >= MaxMetaCacheEntries && !FileMetaCache.ContainsKey(path))
+                {
+                    FileMetaCache.Clear();
+                }
+                CachedFileMeta entry;
+                if (!FileMetaCache.TryGetValue(path, out entry) ||
+                    entry.LastWriteTicks != writeTicks ||
+                    entry.Length != length)
+                {
+                    entry = new CachedFileMeta { LastWriteTicks = writeTicks, Length = length };
+                    FileMetaCache[path] = entry;
+                }
+                entry.HasMachine = true;
+                entry.PeMachine = machine;
+            }
+            return machine;
+        }
+
+        private static void GetCachedSha256AndMachine(string path, out string sha, out int? machine)
+        {
+            sha = null;
+            machine = null;
+            long writeTicks;
+            long length;
+            if (!TryGetFileStamp(path, out writeTicks, out length))
+            {
+                return;
+            }
+            lock (MetaCacheLock)
+            {
+                CachedFileMeta entry;
+                if (FileMetaCache.TryGetValue(path, out entry) &&
+                    entry.LastWriteTicks == writeTicks &&
+                    entry.Length == length &&
+                    entry.HasSha &&
+                    entry.HasMachine)
+                {
+                    sha = entry.Sha256;
+                    machine = entry.PeMachine;
+                    return;
+                }
+            }
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (SHA256 hasher = SHA256.Create())
+                {
+                    byte[] buf = new byte[16384];
+                    byte[] head = new byte[4096];
+                    int headLen = 0;
+                    int n;
+                    while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        if (headLen < head.Length)
+                        {
+                            int copy = Math.Min(n, head.Length - headLen);
+                            Buffer.BlockCopy(buf, 0, head, headLen, copy);
+                            headLen += copy;
+                        }
+                        hasher.TransformBlock(buf, 0, n, null, 0);
+                    }
+                    hasher.TransformFinalBlock(new byte[0], 0, 0);
+                    sha = BytesToHex(hasher.Hash);
+                    machine = ReadPeMachine(head, headLen);
+                }
+            }
+            catch
+            {
+                sha = null;
+                machine = null;
+            }
+            lock (MetaCacheLock)
+            {
+                if (FileMetaCache.Count >= MaxMetaCacheEntries && !FileMetaCache.ContainsKey(path))
+                {
+                    FileMetaCache.Clear();
+                }
+                FileMetaCache[path] = new CachedFileMeta
+                {
+                    LastWriteTicks = writeTicks,
+                    Length = length,
+                    HasSha = true,
+                    Sha256 = sha,
+                    HasMachine = true,
+                    PeMachine = machine
+                };
+            }
+        }
+
+        private static bool GetCachedConfigValidation(string clientDir, string configPath, out string error)
+        {
+            error = null;
+            long writeTicks;
+            long length;
+            if (!TryGetFileStamp(configPath, out writeTicks, out length))
+            {
+                error = "文件不存在";
+                return false;
+            }
+            lock (MetaCacheLock)
+            {
+                CachedConfigValidation entry;
+                if (ConfigValidationCache.TryGetValue(configPath, out entry) &&
+                    entry.LastWriteTicks == writeTicks &&
+                    entry.Length == length)
+                {
+                    error = entry.Error;
+                    return entry.Valid;
+                }
+            }
+            AntigravityConfigStore store = new AntigravityConfigStore(clientDir);
+            bool valid = store.Validate(out error);
+            lock (MetaCacheLock)
+            {
+                if (ConfigValidationCache.Count >= MaxMetaCacheEntries && !ConfigValidationCache.ContainsKey(configPath))
+                {
+                    ConfigValidationCache.Clear();
+                }
+                ConfigValidationCache[configPath] = new CachedConfigValidation
+                {
+                    LastWriteTicks = writeTicks,
+                    Length = length,
+                    Valid = valid,
+                    Error = error
+                };
+            }
+            return valid;
+        }
+
         public AntigravityPatchStatus GetStatus(string clientDir)
+        {
+            return GetStatus(clientDir, null, null);
+        }
+
+        public AntigravityPatchStatus GetStatus(string clientDir, List<int> prefetchedPids, HashSet<int> verifiedLoadedPids)
         {
             AntigravityPatchStatus st = new AntigravityPatchStatus();
             st.ClientDir = clientDir;
@@ -850,12 +1184,15 @@ namespace ProxyGuard
             st.DllExists = SafeFileExists(st.DllPath);
             st.ConfigExists = SafeFileExists(st.ConfigPath);
             st.PayloadSha = GetPayloadSha();
-            st.ExeMachine = ReadPeMachine(st.ExePath);
+            st.ExeMachine = GetCachedPeMachine(st.ExePath);
 
             if (st.DllExists)
             {
-                st.InstalledSha = Sha256HexFile(st.DllPath);
-                st.DllMachine = ReadPeMachine(st.DllPath);
+                string installedSha;
+                int? dllMachine;
+                GetCachedSha256AndMachine(st.DllPath, out installedSha, out dllMachine);
+                st.InstalledSha = installedSha;
+                st.DllMachine = dllMachine;
             }
 
             if (string.IsNullOrEmpty(st.PayloadSha))
@@ -875,17 +1212,29 @@ namespace ProxyGuard
 
             if (st.ConfigExists)
             {
-                AntigravityConfigStore store = new AntigravityConfigStore(clientDir);
                 string cfgErr;
-                st.ConfigValid = store.Validate(out cfgErr);
+                st.ConfigValid = GetCachedConfigValidation(clientDir, st.ConfigPath, out cfgErr);
                 st.ConfigError = cfgErr;
             }
 
-            List<int> pids = FindClientPids(clientDir);
+            List<int> pids = prefetchedPids != null ? prefetchedPids : FindClientPids(clientDir);
             if (pids.Count > 0)
             {
-                st.RunningPid = pids[0];
-                st.DllLoaded = CheckModuleLoaded(pids[0], st.DllPath);
+                int pid = pids[0];
+                st.RunningPid = pid;
+                if (verifiedLoadedPids != null && verifiedLoadedPids.Contains(pid))
+                {
+                    st.DllLoaded = true;
+                }
+                else
+                {
+                    bool? loaded = CheckModuleLoaded(pid, st.DllPath);
+                    st.DllLoaded = loaded;
+                    if (loaded == true && verifiedLoadedPids != null)
+                    {
+                        verifiedLoadedPids.Add(pid);
+                    }
+                }
             }
             return st;
         }
@@ -990,24 +1339,23 @@ namespace ProxyGuard
             }
 
             AntigravityPatchStatus st = GetStatus(clientDir);
-            byte[] dllBytes = null;
-            string dllSha = null;
-            if (!st.DllExists)
+            bool needDll = !st.DllExists;
+            string expectedDllSha = null;
+            if (needDll)
             {
-                dllBytes = GetPayloadBytes();
-                if (dllBytes == null)
+                expectedDllSha = GetPayloadSha();
+                if (string.IsNullOrEmpty(expectedDllSha))
                 {
                     res.Reason = "noDllSource";
                     return res;
                 }
-                int? dllMachine = ReadPeMachine(dllBytes);
+                int? dllMachine = GetPayloadMachine();
                 if (st.ExeMachine == null || dllMachine == null || st.ExeMachine.Value != dllMachine.Value)
                 {
                     res.Reason = "archMismatch";
                     res.Error = "exe=" + FormatMachine(st.ExeMachine) + ", dll=" + FormatMachine(dllMachine);
                     return res;
                 }
-                dllSha = Sha256Hex(dllBytes);
             }
 
             byte[] configBytes = null;
@@ -1023,9 +1371,9 @@ namespace ProxyGuard
 
             try
             {
-                if (dllBytes != null)
+                if (needDll)
                 {
-                    AtomicWriteNew(st.DllPath, dllBytes, dllSha);
+                    AtomicWritePayloadNew(st.DllPath, expectedDllSha);
                     res.Restored.Add(AntigravityPaths.DllFileName);
                 }
                 if (configBytes != null)
@@ -1084,8 +1432,8 @@ namespace ProxyGuard
             }
 
             AntigravityPatchStatus st = GetStatus(clientDir);
-            byte[] bytes = GetPayloadBytes();
-            if (bytes == null)
+            string expectedSha = GetPayloadSha();
+            if (string.IsNullOrEmpty(expectedSha))
             {
                 res.Reason = "noDllSource";
                 return res;
@@ -1097,7 +1445,7 @@ namespace ProxyGuard
                 return res;
             }
 
-            int? dllMachine = ReadPeMachine(bytes);
+            int? dllMachine = GetPayloadMachine();
             if (st.ExeMachine == null || dllMachine == null || st.ExeMachine.Value != dllMachine.Value)
             {
                 res.Reason = "archMismatch";
@@ -1105,13 +1453,18 @@ namespace ProxyGuard
                 return res;
             }
 
-            string expectedSha = Sha256Hex(bytes);
             string tmp = st.DllPath + ".agp-" + Process.GetCurrentProcess().Id + "-" + DateTime.Now.Ticks + ".tmp";
             string oldPath = string.Empty;
             try
             {
-                File.WriteAllBytes(tmp, bytes);
-                if (!string.Equals(Sha256HexFile(tmp), expectedSha, StringComparison.OrdinalIgnoreCase))
+                string writtenSha;
+                if (!TryWritePayloadToTempFile(tmp, out writtenSha))
+                {
+                    res.Reason = "noDllSource";
+                    return res;
+                }
+                if (!string.Equals(writtenSha, expectedSha, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(Sha256HexFile(tmp), expectedSha, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new IOException("SHA-256 校验失败");
                 }
@@ -1323,6 +1676,20 @@ namespace ProxyGuard
             return "x64";
         }
 
+        private static string BytesToHex(byte[] hash)
+        {
+            if (hash == null)
+            {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder(hash.Length * 2);
+            for (int i = 0; i < hash.Length; i++)
+            {
+                sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
         public static string Sha256Hex(byte[] data)
         {
             if (data == null)
@@ -1331,13 +1698,7 @@ namespace ProxyGuard
             }
             using (SHA256 sha = SHA256.Create())
             {
-                byte[] hash = sha.ComputeHash(data);
-                StringBuilder sb = new StringBuilder(hash.Length * 2);
-                for (int i = 0; i < hash.Length; i++)
-                {
-                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
-                }
-                return sb.ToString();
+                return BytesToHex(sha.ComputeHash(data));
             }
         }
 
@@ -1348,13 +1709,7 @@ namespace ProxyGuard
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (SHA256 sha = SHA256.Create())
                 {
-                    byte[] hash = sha.ComputeHash(fs);
-                    StringBuilder sb = new StringBuilder(hash.Length * 2);
-                    for (int i = 0; i < hash.Length; i++)
-                    {
-                        sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
-                    }
-                    return sb.ToString();
+                    return BytesToHex(sha.ComputeHash(fs));
                 }
             }
             catch
@@ -1381,6 +1736,49 @@ namespace ProxyGuard
             catch
             {
                 return false;
+            }
+        }
+
+        public static void AtomicWritePayloadNew(string path, string expectedSha)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string tmp = path + ".agp-" + Process.GetCurrentProcess().Id + "-" + DateTime.Now.Ticks + ".tmp";
+            try
+            {
+                string writtenSha;
+                if (!TryWritePayloadToTempFile(tmp, out writtenSha))
+                {
+                    throw new IOException("内置的 version.dll 不可用");
+                }
+                if (!string.IsNullOrEmpty(expectedSha) &&
+                    (!string.Equals(writtenSha, expectedSha, StringComparison.OrdinalIgnoreCase) ||
+                     !string.Equals(Sha256HexFile(tmp), expectedSha, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new IOException("SHA-256 校验失败");
+                }
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+                File.Move(tmp, path);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tmp))
+                    {
+                        File.Delete(tmp);
+                    }
+                }
+                catch
+                {
+                }
+                throw;
             }
         }
 
@@ -2600,11 +2998,15 @@ namespace ProxyGuard
         private readonly object _lock = new object();
         private readonly HashSet<int> _seenPids = new HashSet<int>();
         private readonly HashSet<int> _promptedPids = new HashSet<int>();
+        private readonly HashSet<int> _verifiedLoadedPids = new HashSet<int>();
         private System.Threading.Timer _timer;
         private bool _disposed;
         private int _tickBusy;
         private long _lastRestorePromptTicks;
         private long _lastFailurePromptTicks;
+        private string _lastSnapshotCfgPath;
+        private long _lastSnapshotCfgTicks;
+        private long _lastSnapshotCfgLen = -1;
         private static readonly long RestorePromptCooldownTicks = TimeSpan.FromMinutes(5).Ticks;
         private static readonly long FailurePromptCooldownTicks = TimeSpan.FromMinutes(10).Ticks;
 
@@ -2621,7 +3023,7 @@ namespace ProxyGuard
                 {
                     return;
                 }
-                _timer = new System.Threading.Timer(OnTimer, null, 4000, 10000);
+                _timer = new System.Threading.Timer(OnTimer, null, 4000, 15000);
             }
         }
 
@@ -2669,6 +3071,7 @@ namespace ProxyGuard
 
             List<int> pids = _manager.FindClientPids(dir);
             bool newProcess = false;
+            HashSet<int> verifiedCopy;
             lock (_lock)
             {
                 for (int i = 0; i < pids.Count; i++)
@@ -2678,21 +3081,23 @@ namespace ProxyGuard
                         newProcess = true;
                     }
                 }
-                List<int> stale = new List<int>();
-                foreach (int seen in _seenPids)
-                {
-                    if (!pids.Contains(seen))
-                    {
-                        stale.Add(seen);
-                    }
-                }
-                for (int i = 0; i < stale.Count; i++)
-                {
-                    _seenPids.Remove(stale[i]);
-                }
+                PruneExitedPidsLocked(_seenPids, pids);
+                PruneExitedPidsLocked(_promptedPids, pids);
+                PruneExitedPidsLocked(_verifiedLoadedPids, pids);
+                verifiedCopy = new HashSet<int>(_verifiedLoadedPids);
             }
 
-            AntigravityPatchStatus st = _manager.GetStatus(dir);
+            AntigravityPatchStatus st = _manager.GetStatus(dir, pids, verifiedCopy);
+            if (st.RunningPid > 0 && st.DllLoaded == true)
+            {
+                lock (_lock)
+                {
+                    if (_seenPids.Contains(st.RunningPid))
+                    {
+                        _verifiedLoadedPids.Add(st.RunningPid);
+                    }
+                }
+            }
             if (st.NeedsPatch)
             {
                 AppLogger.Warn("AGP", "检测到客户端补丁缺失 (" + dir + ")，开始自动恢复");
@@ -2714,28 +3119,43 @@ namespace ProxyGuard
                 return;
             }
 
-            // Patch healthy: refresh snapshot only when content changed.
+            // Patch healthy: refresh snapshot only when config file metadata changes (or snapshot missing).
             try
             {
-                string cfgText = File.ReadAllText(st.ConfigPath, Encoding.UTF8);
-                string snapshotPath = AntigravityPaths.PatchGuardSnapshotPath;
-                bool changed = true;
-                try
+                long cfgTicks;
+                long cfgLen;
+                if (AntigravityProxyManager.TryGetFileStamp(st.ConfigPath, out cfgTicks, out cfgLen))
                 {
-                    if (File.Exists(snapshotPath))
+                    string snapshotPath = AntigravityPaths.PatchGuardSnapshotPath;
+                    bool needCheck = !string.Equals(_lastSnapshotCfgPath, st.ConfigPath, StringComparison.OrdinalIgnoreCase) ||
+                                     _lastSnapshotCfgTicks != cfgTicks ||
+                                     _lastSnapshotCfgLen != cfgLen ||
+                                     !File.Exists(snapshotPath);
+                    if (needCheck)
                     {
-                        changed = !string.Equals(File.ReadAllText(snapshotPath, Encoding.UTF8), cfgText, StringComparison.Ordinal);
+                        string cfgText = File.ReadAllText(st.ConfigPath, Encoding.UTF8);
+                        bool changed = true;
+                        try
+                        {
+                            if (File.Exists(snapshotPath))
+                            {
+                                changed = !string.Equals(File.ReadAllText(snapshotPath, Encoding.UTF8), cfgText, StringComparison.Ordinal);
+                            }
+                        }
+                        catch
+                        {
+                            changed = true;
+                        }
+                        if (changed)
+                        {
+                            AntigravityConfigStore store = new AntigravityConfigStore(dir);
+                            store.SavePatchGuardSnapshot(cfgText);
+                            AppLogger.Info("AGP", "已更新 config.json 快照");
+                        }
+                        _lastSnapshotCfgPath = st.ConfigPath;
+                        _lastSnapshotCfgTicks = cfgTicks;
+                        _lastSnapshotCfgLen = cfgLen;
                     }
-                }
-                catch
-                {
-                    changed = true;
-                }
-                if (changed)
-                {
-                    AntigravityConfigStore store = new AntigravityConfigStore(dir);
-                    store.SavePatchGuardSnapshot(cfgText);
-                    AppLogger.Info("AGP", "已更新 config.json 快照");
                 }
             }
             catch
@@ -2759,6 +3179,33 @@ namespace ProxyGuard
                     notice.PromptRestart = true;
                     notice.Message = "代理补丁文件已就位，但当前客户端没有加载它（通常是刚更新或刚恢复）。\n\n是否立即重启客户端使其生效？\n选「否」可稍后手动重启。";
                     Raise(notice);
+                }
+            }
+        }
+
+        private static void PruneExitedPidsLocked(HashSet<int> set, List<int> activePids)
+        {
+            if (set.Count == 0)
+            {
+                return;
+            }
+            List<int> stale = null;
+            foreach (int pid in set)
+            {
+                if (!activePids.Contains(pid))
+                {
+                    if (stale == null)
+                    {
+                        stale = new List<int>();
+                    }
+                    stale.Add(pid);
+                }
+            }
+            if (stale != null)
+            {
+                for (int i = 0; i < stale.Count; i++)
+                {
+                    set.Remove(stale[i]);
                 }
             }
         }

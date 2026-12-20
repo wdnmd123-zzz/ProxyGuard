@@ -2246,6 +2246,16 @@ namespace ProxyGuard
                 catch
                 {
                 }
+                try
+                {
+                    if (_fontTitle != null) _fontTitle.Dispose();
+                    if (_fontBold != null) _fontBold.Dispose();
+                    if (_fontHint != null) _fontHint.Dispose();
+                    if (_fontBadge != null) _fontBadge.Dispose();
+                }
+                catch
+                {
+                }
             }
             base.Dispose(disposing);
         }
