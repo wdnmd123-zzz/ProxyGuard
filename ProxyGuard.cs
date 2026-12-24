@@ -267,6 +267,8 @@ namespace ProxyGuard
         public string AntigravityClientDir { get; set; }
         public bool AntigravityProxyEnabled { get; set; }
         public bool AntigravityPatchGuardEnabled { get; set; }
+        public ExternalAppProxyConfig CodexProxy { get; set; }
+        public ExternalAppProxyConfig ClaudeProxy { get; set; }
         public Dictionary<string, List<string>> CustomAppPaths { get; set; }
         public Dictionary<string, List<string>> DiscoveredAppPaths { get; set; }
 
@@ -289,6 +291,8 @@ namespace ProxyGuard
             AntigravityClientDir = string.Empty;
             AntigravityProxyEnabled = true;
             AntigravityPatchGuardEnabled = true;
+            CodexProxy = new ExternalAppProxyConfig();
+            ClaudeProxy = new ExternalAppProxyConfig();
             CustomAppPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             DiscoveredAppPaths = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         }
@@ -340,6 +344,8 @@ namespace ProxyGuard
             copy.AntigravityClientDir = AntigravityClientDir != null ? AntigravityClientDir.Trim() : string.Empty;
             copy.AntigravityProxyEnabled = AntigravityProxyEnabled;
             copy.AntigravityPatchGuardEnabled = AntigravityPatchGuardEnabled;
+            copy.CodexProxy = (CodexProxy != null ? CodexProxy : new ExternalAppProxyConfig()).CloneNormalized();
+            copy.ClaudeProxy = (ClaudeProxy != null ? ClaudeProxy : new ExternalAppProxyConfig()).CloneNormalized();
 
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (AllowedNodes != null)
@@ -683,11 +689,50 @@ namespace ProxyGuard
             {
                 cfg.AntigravityPatchGuardEnabled = parsedBool;
             }
+            if (TryGetJsonNodeIgnoreCase(obj, "codexProxy", out val) && val.Kind == JsoncKind.Object)
+            {
+                cfg.CodexProxy = ReadExternalAppProxyConfig(val);
+            }
+            if (TryGetJsonNodeIgnoreCase(obj, "claudeProxy", out val) && val.Kind == JsoncKind.Object)
+            {
+                cfg.ClaudeProxy = ReadExternalAppProxyConfig(val);
+            }
 
             ReadAppPathMapFromObject(obj, "customAppPaths", cfg.CustomAppPaths);
             ReadAppPathMapFromObject(obj, "discoveredAppPaths", cfg.DiscoveredAppPaths);
 
             return cfg.CloneNormalized();
+        }
+
+        private static ExternalAppProxyConfig ReadExternalAppProxyConfig(JsoncNode obj)
+        {
+            ExternalAppProxyConfig c = new ExternalAppProxyConfig();
+            if (obj == null || obj.Kind != JsoncKind.Object)
+            {
+                return c;
+            }
+            bool b;
+            string s;
+            JsoncNode n;
+            if (TryGetJsonBoolIgnoreCase(obj, "enabled", out b)) c.Enabled = b;
+            if (TryGetJsonBoolIgnoreCase(obj, "guardEnabled", out b)) c.GuardEnabled = b;
+            if (TryGetJsonStringIgnoreCase(obj, "clientTarget", out s)) c.ClientTarget = s;
+            if (TryGetJsonStringIgnoreCase(obj, "proxyType", out s)) c.ProxyType = s;
+            if (TryGetJsonStringIgnoreCase(obj, "proxyHost", out s)) c.ProxyHost = s;
+            if (TryGetJsonNodeIgnoreCase(obj, "proxyPort", out n) && n.Kind == JsoncKind.Number)
+            {
+                int portVal;
+                if (int.TryParse(n.NumberText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out portVal))
+                {
+                    c.ProxyPort = portVal;
+                }
+            }
+            if (TryGetJsonStringIgnoreCase(obj, "proxyUsername", out s)) c.ProxyUsername = s;
+            if (TryGetJsonStringIgnoreCase(obj, "proxyPassword", out s)) c.ProxyPassword = s;
+            if (TryGetJsonStringIgnoreCase(obj, "bypassList", out s)) c.BypassList = s;
+            if (TryGetJsonBoolIgnoreCase(obj, "syncCliEnabled", out b)) c.SyncCliEnabled = b;
+            if (TryGetJsonStringIgnoreCase(obj, "cliPathOverride", out s)) c.CliPathOverride = s;
+            return c.CloneNormalized();
         }
 
         private static void ReadAppPathMapFromObject(
@@ -766,7 +811,10 @@ namespace ProxyGuard
             sb.Append("  \"themeMode\": ").Append(EscapeJsonString(cfg.ThemeMode)).AppendLine(",");
             sb.Append("  \"antigravityClientDir\": ").Append(EscapeJsonString(cfg.AntigravityClientDir)).AppendLine(",");
             sb.Append("  \"antigravityProxyEnabled\": ").Append(cfg.AntigravityProxyEnabled ? "true" : "false").AppendLine(",");
-            sb.Append("  \"antigravityPatchGuardEnabled\": ").Append(cfg.AntigravityPatchGuardEnabled ? "true" : "false");
+            sb.Append("  \"antigravityPatchGuardEnabled\": ").Append(cfg.AntigravityPatchGuardEnabled ? "true" : "false").AppendLine(",");
+            AppendExternalAppProxyJson(sb, "codexProxy", cfg.CodexProxy);
+            sb.AppendLine(",");
+            AppendExternalAppProxyJson(sb, "claudeProxy", cfg.ClaudeProxy);
 
             bool hasCustom = cfg.CustomAppPaths != null && cfg.CustomAppPaths.Count > 0;
             bool hasDiscovered = cfg.DiscoveredAppPaths != null && cfg.DiscoveredAppPaths.Count > 0;
@@ -783,6 +831,24 @@ namespace ProxyGuard
             sb.AppendLine();
             sb.AppendLine("}");
             return sb.ToString();
+        }
+
+        private static void AppendExternalAppProxyJson(StringBuilder sb, string fieldName, ExternalAppProxyConfig raw)
+        {
+            ExternalAppProxyConfig c = (raw != null ? raw : new ExternalAppProxyConfig()).CloneNormalized();
+            sb.Append("  ").Append(EscapeJsonString(fieldName)).AppendLine(": {");
+            sb.Append("    \"enabled\": ").Append(c.Enabled ? "true" : "false").AppendLine(",");
+            sb.Append("    \"guardEnabled\": ").Append(c.GuardEnabled ? "true" : "false").AppendLine(",");
+            sb.Append("    \"clientTarget\": ").Append(EscapeJsonString(c.ClientTarget)).AppendLine(",");
+            sb.Append("    \"proxyType\": ").Append(EscapeJsonString(c.ProxyType)).AppendLine(",");
+            sb.Append("    \"proxyHost\": ").Append(EscapeJsonString(c.ProxyHost)).AppendLine(",");
+            sb.Append("    \"proxyPort\": ").Append(c.ProxyPort.ToString(System.Globalization.CultureInfo.InvariantCulture)).AppendLine(",");
+            sb.Append("    \"proxyUsername\": ").Append(EscapeJsonString(c.ProxyUsername)).AppendLine(",");
+            sb.Append("    \"proxyPassword\": ").Append(EscapeJsonString(c.ProxyPassword)).AppendLine(",");
+            sb.Append("    \"bypassList\": ").Append(EscapeJsonString(c.BypassList)).AppendLine(",");
+            sb.Append("    \"syncCliEnabled\": ").Append(c.SyncCliEnabled ? "true" : "false").AppendLine(",");
+            sb.Append("    \"cliPathOverride\": ").Append(EscapeJsonString(c.CliPathOverride)).AppendLine();
+            sb.Append("  }");
         }
 
         private static void AppendAppPathMapJson(
@@ -9955,8 +10021,10 @@ namespace ProxyGuard
         private string _cachedTunOkAlias;
         private string _cachedTunOkReason;
 
-        // Antigravity client proxy port (0 = disabled); merged into WFP blocked loopback ports.
+        // Antigravity / Codex / Claude proxy ports (0 = disabled); merged into WFP blocked loopback ports.
         private volatile int _antigravityProxyPort;
+        private volatile int _codexProxyPort;
+        private volatile int _claudeProxyPort;
         // Serializes the shared MIB_IF_ROW2 buffer between the watchdog and UI live probes.
         private readonly object _tunQueryLock = new object();
 
@@ -10006,6 +10074,36 @@ namespace ProxyGuard
                 AppLogger.Info("WFP", "已纳入 Antigravity 本地代理端口: 127.0.0.1:" + normalized);
             }
             SignalWake("Antigravity 代理端口更新", false, false, false, false, false, true, false, false);
+        }
+
+        public void SetCodexProxyPort(int port)
+        {
+            int normalized = (port > 0 && port <= 65535) ? port : 0;
+            if (_codexProxyPort == normalized)
+            {
+                return;
+            }
+            _codexProxyPort = normalized;
+            if (normalized > 0)
+            {
+                AppLogger.Info("WFP", "已纳入 Codex 本地代理端口: 127.0.0.1:" + normalized);
+            }
+            SignalWake("Codex 代理端口更新", false, false, false, false, false, true, false, false);
+        }
+
+        public void SetClaudeProxyPort(int port)
+        {
+            int normalized = (port > 0 && port <= 65535) ? port : 0;
+            if (_claudeProxyPort == normalized)
+            {
+                return;
+            }
+            _claudeProxyPort = normalized;
+            if (normalized > 0)
+            {
+                AppLogger.Info("WFP", "已纳入 Claude 本地代理端口: 127.0.0.1:" + normalized);
+            }
+            SignalWake("Claude 代理端口更新", false, false, false, false, false, true, false, false);
         }
 
         /// <summary>
@@ -11165,7 +11263,7 @@ namespace ProxyGuard
 
         private List<ushort> BuildBlockedLoopbackPorts()
         {
-            List<ushort> ports = new List<ushort>(_clashLocalProxyPorts.Count + 1);
+            List<ushort> ports = new List<ushort>(_clashLocalProxyPorts.Count + 3);
             for (int i = 0; i < _clashLocalProxyPorts.Count; i++)
             {
                 AddUniquePort(ports, _clashLocalProxyPorts[i]);
@@ -11174,6 +11272,16 @@ namespace ProxyGuard
             if (agpPort > 0 && agpPort <= 65535)
             {
                 AddUniquePort(ports, (ushort)agpPort);
+            }
+            int codexPort = _codexProxyPort;
+            if (codexPort > 0 && codexPort <= 65535)
+            {
+                AddUniquePort(ports, (ushort)codexPort);
+            }
+            int claudePort = _claudeProxyPort;
+            if (claudePort > 0 && claudePort <= 65535)
+            {
+                AddUniquePort(ports, (ushort)claudePort);
             }
             ports.Sort();
             return ports;
@@ -19915,9 +20023,13 @@ namespace ProxyGuard
         private readonly IosToggleSwitch _chkMonitoringEnabled;
         private readonly IosBufferedPanel _contentHost;
         private readonly AntigravityPanel _agpPanel;
+        private readonly AppProxyPanel _codexPanel;
+        private readonly AppProxyPanel _claudePanel;
         private readonly Func<NodeGuardConfig> _configProvider;
         private readonly Action<NodeGuardConfig> _onApplyNodeConfig;
         private readonly Action<int> _onAntigravityProxyPortChanged;
+        private readonly Action<int> _onCodexProxyPortChanged;
+        private readonly Action<int> _onClaudeProxyPortChanged;
         private int _activeTab;
         private bool _tabInitialized;
         private bool _allowClose;
@@ -20035,7 +20147,9 @@ namespace ProxyGuard
             Icon windowIcon,
             Func<NodeGuardConfig> configProvider,
             Action<NodeGuardConfig> onApplyNodeConfig,
-            Action<int> onAntigravityProxyPortChanged)
+            Action<int> onAntigravityProxyPortChanged,
+            Action<int> onCodexProxyPortChanged,
+            Action<int> onClaudeProxyPortChanged)
         {
             _configPath = configPath;
             _catalogProvider = catalogProvider;
@@ -20050,6 +20164,8 @@ namespace ProxyGuard
             _configProvider = configProvider;
             _onApplyNodeConfig = onApplyNodeConfig;
             _onAntigravityProxyPortChanged = onAntigravityProxyPortChanged;
+            _onCodexProxyPortChanged = onCodexProxyPortChanged;
+            _onClaudeProxyPortChanged = onClaudeProxyPortChanged;
             _toolTip = new ToolTip();
             _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 80 };
             _searchDebounceTimer.Tick += (s, e) =>
@@ -21087,8 +21203,8 @@ namespace ProxyGuard
 
             _navTabs = new IosSegmentedControl
             {
-                Segments = new string[] { "节点守护", "Antigravity Proxy" },
-                Width = 300,
+                Segments = new string[] { "节点守护", "Antigravity Proxy", "Codex Proxy", "Claude Proxy" },
+                Width = 560,
                 Height = 30,
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(0)
@@ -21131,8 +21247,34 @@ namespace ProxyGuard
             _agpPanel.Margin = new Padding(0);
             _agpPanel.Visible = false;
 
-            // Both panels permanently occupy the same Dock=Fill area; only one is Visible
+            AppProxyPanelContext codexCtx = new AppProxyPanelContext();
+            codexCtx.Kind = AppProxyKind.Codex;
+            codexCtx.ConfigPath = _configPath;
+            codexCtx.LoadConfig = _configProvider;
+            codexCtx.OnConfigApplied = _onApplyNodeConfig;
+            codexCtx.OnProxyPortChanged = _onCodexProxyPortChanged;
+            codexCtx.OpenLogViewer = _onOpenLogViewer;
+            _codexPanel = new AppProxyPanel(codexCtx);
+            _codexPanel.Dock = DockStyle.Fill;
+            _codexPanel.Margin = new Padding(0);
+            _codexPanel.Visible = false;
+
+            AppProxyPanelContext claudeCtx = new AppProxyPanelContext();
+            claudeCtx.Kind = AppProxyKind.Claude;
+            claudeCtx.ConfigPath = _configPath;
+            claudeCtx.LoadConfig = _configProvider;
+            claudeCtx.OnConfigApplied = _onApplyNodeConfig;
+            claudeCtx.OnProxyPortChanged = _onClaudeProxyPortChanged;
+            claudeCtx.OpenLogViewer = _onOpenLogViewer;
+            _claudePanel = new AppProxyPanel(claudeCtx);
+            _claudePanel.Dock = DockStyle.Fill;
+            _claudePanel.Margin = new Padding(0);
+            _claudePanel.Visible = false;
+
+            // All panels permanently occupy the same Dock=Fill area; only one is Visible
             // at a time, so switching is a pure visibility toggle with no relayout/shift.
+            _contentHost.Controls.Add(_claudePanel);
+            _contentHost.Controls.Add(_codexPanel);
             _contentHost.Controls.Add(_agpPanel);
             _contentHost.Controls.Add(_scrollHost);
 
@@ -21339,7 +21481,6 @@ namespace ProxyGuard
             }
             _activeTab = target;
             _tabInitialized = true;
-            bool agp = (target == 1);
 
             BeginRedrawFreeze();
             SuspendLayout();
@@ -21348,22 +21489,42 @@ namespace ProxyGuard
             _footerRight.SuspendLayout();
             try
             {
-                // Hide the outgoing panel before showing the incoming one so both are never
+                // Hide outgoing panels before showing the incoming one so multiple are never
                 // painted in the same frame.
-                if (agp)
+                _scrollHost.Visible = false;
+                _agpPanel.Visible = false;
+                _codexPanel.Visible = false;
+                _claudePanel.Visible = false;
+
+                if (target == 1)
                 {
-                    _scrollHost.Visible = false;
                     _agpPanel.Visible = true;
+                }
+                else if (target == 2)
+                {
+                    _codexPanel.Visible = true;
+                }
+                else if (target == 3)
+                {
+                    _claudePanel.Visible = true;
                 }
                 else
                 {
-                    _agpPanel.Visible = false;
                     _scrollHost.Visible = true;
                 }
-                _previewBanner.Visible = !agp;
-                if (agp)
+
+                _previewBanner.Visible = (target == 0);
+                if (target == 1)
                 {
                     _agpPanel.ActivatePanel();
+                }
+                else if (target == 2)
+                {
+                    _codexPanel.ActivatePanel();
+                }
+                else if (target == 3)
+                {
+                    _claudePanel.ActivatePanel();
                 }
                 else
                 {
@@ -21391,7 +21552,14 @@ namespace ProxyGuard
         /// </summary>
         private void PrewarmAntigravityPanelHandles()
         {
-            if (IsDisposed || _agpPanel == null || _agpPanel.IsDisposed)
+            PrewarmSinglePanel(_agpPanel);
+            PrewarmSinglePanel(_codexPanel);
+            PrewarmSinglePanel(_claudePanel);
+        }
+
+        private void PrewarmSinglePanel(Control panel)
+        {
+            if (IsDisposed || panel == null || panel.IsDisposed)
             {
                 return;
             }
@@ -21401,10 +21569,10 @@ namespace ProxyGuard
                 int h = _contentHost.ClientSize.Height;
                 if (w > 0 && h > 0)
                 {
-                    _agpPanel.Bounds = new Rectangle(0, 0, w, h);
+                    panel.Bounds = new Rectangle(0, 0, w, h);
                 }
-                _agpPanel.PerformLayout();
-                EnsureControlHandles(_agpPanel);
+                panel.PerformLayout();
+                EnsureControlHandles(panel);
             }
             catch
             {
@@ -21441,13 +21609,26 @@ namespace ProxyGuard
 
         private bool ConfirmCloseWithUnsavedChanges()
         {
-            if (_agpPanel == null || _agpPanel.IsDisposed || !_agpPanel.HasUnsavedChanges)
+            List<string> dirty = new List<string>();
+            if (_agpPanel != null && !_agpPanel.IsDisposed && _agpPanel.HasUnsavedChanges)
+            {
+                dirty.Add("Antigravity Proxy");
+            }
+            if (_codexPanel != null && !_codexPanel.IsDisposed && _codexPanel.HasUnsavedChanges)
+            {
+                dirty.Add("Codex Proxy");
+            }
+            if (_claudePanel != null && !_claudePanel.IsDisposed && _claudePanel.HasUnsavedChanges)
+            {
+                dirty.Add("Claude Proxy");
+            }
+            if (dirty.Count == 0)
             {
                 return true;
             }
             DialogResult ans = MessageBox.Show(
                 this,
-                "Antigravity Proxy 的代理配置尚未保存，确定要关闭吗？\n（未保存的修改将丢失）",
+                string.Join("、", dirty.ToArray()) + " 的代理配置尚未保存，确定要关闭吗？\n（未保存的修改将丢失）",
                 "有未保存的修改",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -21496,9 +21677,9 @@ namespace ProxyGuard
             {
                 return 0;
             }
-            if (_activeTab == 1)
+            if (_activeTab != 0)
             {
-                // Antigravity panel owns its own scrolling; skip node-guard layout work.
+                // Proxy panels own their own scrolling; skip node-guard layout work.
                 return 0;
             }
             _updatingScrollLayout = true;
@@ -22669,6 +22850,8 @@ namespace ProxyGuard
                 draft.AntigravityClientDir = agpSource.AntigravityClientDir;
                 draft.AntigravityProxyEnabled = agpSource.AntigravityProxyEnabled;
                 draft.AntigravityPatchGuardEnabled = agpSource.AntigravityPatchGuardEnabled;
+                draft.CodexProxy = (agpSource.CodexProxy != null ? agpSource.CodexProxy : new ExternalAppProxyConfig()).CloneNormalized();
+                draft.ClaudeProxy = (agpSource.ClaudeProxy != null ? agpSource.ClaudeProxy : new ExternalAppProxyConfig()).CloneNormalized();
             }
             NodeGuardConfig.CopyNormalizedAppPathMap(_draftCustomAppPaths, draft.CustomAppPaths);
             if (_preservedDiscoveredPaths != null)
@@ -23914,7 +24097,12 @@ namespace ProxyGuard
         private readonly GuardMonitor _monitor;
         private readonly AntigravityProxyManager _agpManager;
         private readonly AntigravityPatchGuard _patchGuard;
+        private readonly AppProxyManager _appProxyManager;
+        private readonly AppProxyGuard _codexProxyGuard;
+        private readonly AppProxyGuard _claudeProxyGuard;
         private readonly ToolStripMenuItem _agpStatusItem;
+        private readonly ToolStripMenuItem _codexProxyStatusItem;
+        private readonly ToolStripMenuItem _claudeProxyStatusItem;
         private readonly ContextMenuStrip _menu;
         private readonly NotifyIcon _trayIcon;
         private readonly ToolStripMenuItem _statusItem;
@@ -23976,6 +24164,8 @@ namespace ProxyGuard
             _lastKillItem = new ToolStripMenuItem("拦截记录: 暂无") { Enabled = false };
 
             _agpStatusItem = new ToolStripMenuItem("Antigravity Proxy: 检测中...") { Enabled = false };
+            _codexProxyStatusItem = new ToolStripMenuItem("Codex Proxy: 检测中...") { Enabled = false };
+            _claudeProxyStatusItem = new ToolStripMenuItem("Claude Proxy: 检测中...") { Enabled = false };
 
             _openMainItem = new ToolStripMenuItem("打开主界面");
             _openMainItem.Font = _boldMenuFont;
@@ -24003,6 +24193,8 @@ namespace ProxyGuard
             _menu.Items.Add(_lastKillItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_agpStatusItem);
+            _menu.Items.Add(_codexProxyStatusItem);
+            _menu.Items.Add(_claudeProxyStatusItem);
             _menu.Items.Add(_openMainItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_toggleMonitorItem);
@@ -24042,6 +24234,16 @@ namespace ProxyGuard
             _patchGuard.Notice += OnAntigravityPatchNotice;
             _patchGuard.Start();
             ApplyAntigravityStartupState(initCfg);
+
+            // Codex / Claude proxy integration: background guard + WFP local proxy port sync
+            _appProxyManager = new AppProxyManager();
+            _codexProxyGuard = new AppProxyGuard(AppProxyKind.Codex, () => _monitor.CurrentNodeConfig);
+            _claudeProxyGuard = new AppProxyGuard(AppProxyKind.Claude, () => _monitor.CurrentNodeConfig);
+            _codexProxyGuard.Notice += OnExternalAppProxyNotice;
+            _claudeProxyGuard.Notice += OnExternalAppProxyNotice;
+            SyncExternalAppProxiesFromConfig(initCfg);
+            _codexProxyGuard.Start();
+            _claudeProxyGuard.Start();
             RefreshAntigravityTrayStatusAsync();
 
             UpdateTrayUi(_monitor.CurrentStatus);
@@ -24660,7 +24862,9 @@ namespace ProxyGuard
                 _iconSafe,
                 () => _monitor.CurrentNodeConfig,
                 cfg => OnControlPanelConfigApplied(cfg),
-                port => OnAntigravityProxyPortChanged(port));
+                port => OnAntigravityProxyPortChanged(port),
+                port => OnCodexProxyPortChanged(port),
+                port => OnClaudeProxyPortChanged(port));
             _settingsForm = form;
             form.FormClosed += (s, args) =>
             {
@@ -24854,6 +25058,7 @@ namespace ProxyGuard
                 AppLogger.Warn("CONFIG", "应用控制面板配置失败: " + ex.Message);
             }
             SyncAntigravityGuardFromConfig(cfg);
+            SyncExternalAppProxiesFromConfig(cfg);
             if (_logViewerForm != null && !_logViewerForm.IsDisposed)
             {
                 _logViewerForm.SyncLogDirectoryChanged();
@@ -24876,6 +25081,142 @@ namespace ProxyGuard
             {
                 AppLogger.Warn("AGP", "同步 Antigravity 代理端口失败: " + ex.Message);
             }
+        }
+
+        private void OnCodexProxyPortChanged(int port)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            try
+            {
+                _monitor.SetCodexProxyPort(port);
+                RefreshExternalAppTrayStatus();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CODEX", "同步 Codex 代理端口失败: " + ex.Message);
+            }
+        }
+
+        private void OnClaudeProxyPortChanged(int port)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            try
+            {
+                _monitor.SetClaudeProxyPort(port);
+                RefreshExternalAppTrayStatus();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("CLAUDE", "同步 Claude 代理端口失败: " + ex.Message);
+            }
+        }
+
+        private void SyncExternalAppProxiesFromConfig(NodeGuardConfig cfg)
+        {
+            NodeGuardConfig c = cfg != null ? cfg : (_monitor.CurrentNodeConfig ?? new NodeGuardConfig());
+            ExternalAppProxyConfig codex = (c.CodexProxy != null ? c.CodexProxy : new ExternalAppProxyConfig()).CloneNormalized();
+            ExternalAppProxyConfig claude = (c.ClaudeProxy != null ? c.ClaudeProxy : new ExternalAppProxyConfig()).CloneNormalized();
+            if (_codexProxyGuard != null)
+            {
+                _codexProxyGuard.UpdateConfig(codex);
+            }
+            if (_claudeProxyGuard != null)
+            {
+                _claudeProxyGuard.UpdateConfig(claude);
+            }
+            _monitor.SetCodexProxyPort(codex.EffectiveWfpPort);
+            _monitor.SetClaudeProxyPort(claude.EffectiveWfpPort);
+            RefreshExternalAppTrayStatus();
+        }
+
+        private void RefreshExternalAppTrayStatus()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            NodeGuardConfig c = _monitor.CurrentNodeConfig ?? new NodeGuardConfig();
+            _codexProxyStatusItem.Text = FormatExternalProxyTrayText("Codex Proxy", c.CodexProxy);
+            _claudeProxyStatusItem.Text = FormatExternalProxyTrayText("Claude Proxy", c.ClaudeProxy);
+        }
+
+        private static string FormatExternalProxyTrayText(string label, ExternalAppProxyConfig cfg)
+        {
+            if (cfg == null)
+            {
+                return label + ": 未启用代理";
+            }
+            if (!cfg.Enabled)
+            {
+                return label + ": 已关闭";
+            }
+            if (cfg.ProxyPort <= 0)
+            {
+                return label + ": 未启用代理";
+            }
+            string proto = AntigravityConfigStore.NormalizeProxyType(cfg.ProxyType) == "http" ? "HTTP" : "SOCKS5";
+            return label + ": " + cfg.ProxyHost + ":" + cfg.ProxyPort.ToString(System.Globalization.CultureInfo.InvariantCulture) + " (" + proto + ")";
+        }
+
+        private void OnExternalAppProxyNotice(AppProxyNotice notice)
+        {
+            if (notice == null)
+            {
+                return;
+            }
+            PostToUi(delegate
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                NodeGuardConfig current = _monitor.CurrentNodeConfig ?? new NodeGuardConfig();
+                ExternalAppProxyConfig appCfg = notice.Kind == AppProxyKind.Codex ? current.CodexProxy : current.ClaudeProxy;
+                if (appCfg == null || !appCfg.Enabled || appCfg.ProxyPort <= 0)
+                {
+                    return;
+                }
+                if (!notice.PromptRestart)
+                {
+                    _trayIcon.ShowBalloonTip(4000, notice.Title, notice.Message, ToolTipIcon.Warning);
+                    return;
+                }
+                DialogResult ans = MessageBox.Show(
+                    notice.Message,
+                    notice.Title,
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button1);
+                if (ans == DialogResult.Yes)
+                {
+                    _appProxyManager.LaunchOrRestartWithProxyAsync(notice.Kind, appCfg, current, delegate(bool ok, string error)
+                    {
+                        PostToUi(delegate
+                        {
+                            if (_disposed)
+                            {
+                                return;
+                            }
+                            string tag = notice.Kind == AppProxyKind.Codex ? "CODEX" : "CLAUDE";
+                            if (ok)
+                            {
+                                AppLogger.Info(tag, "已按提示以代理模式重启桌面端");
+                            }
+                            else
+                            {
+                                AppLogger.Warn(tag, "代理重启桌面端失败: " + (error != null ? error : "未知"));
+                                _trayIcon.ShowBalloonTip(4000, notice.Title + " - 重启失败", error != null ? error : "未知错误", ToolTipIcon.Warning);
+                            }
+                        });
+                    });
+                }
+            });
         }
 
         private void SyncAntigravityGuardFromConfig(NodeGuardConfig cfg)
@@ -25189,6 +25530,26 @@ namespace ProxyGuard
                         try
                         {
                             _patchGuard.Dispose();
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (_codexProxyGuard != null)
+                    {
+                        try
+                        {
+                            _codexProxyGuard.Dispose();
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (_claudeProxyGuard != null)
+                    {
+                        try
+                        {
+                            _claudeProxyGuard.Dispose();
                         }
                         catch
                         {

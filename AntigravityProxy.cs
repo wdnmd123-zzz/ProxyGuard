@@ -133,6 +133,41 @@ namespace ProxyGuard
             }
             Members.Add(new KeyValuePair<string, JsoncNode>(name, value));
         }
+
+        public bool Remove(string name)
+        {
+            if (Kind != JsoncKind.Object || Members == null || name == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < Members.Count; i++)
+            {
+                if (string.Equals(Members[i].Key, name, StringComparison.Ordinal))
+                {
+                    Members.RemoveAt(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool RemoveIgnoreCase(string name)
+        {
+            if (Kind != JsoncKind.Object || Members == null || name == null)
+            {
+                return false;
+            }
+            bool removed = false;
+            for (int i = Members.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(Members[i].Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    Members.RemoveAt(i);
+                    removed = true;
+                }
+            }
+            return removed;
+        }
     }
 
     internal sealed class JsoncParser

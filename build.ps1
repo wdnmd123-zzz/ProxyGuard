@@ -6,6 +6,8 @@ $exePath = Join-Path $dir "ProxyGuard.exe"
 $srcPath = Join-Path $dir "ProxyGuard.cs"
 $agpSrcPath = Join-Path $dir "AntigravityProxy.cs"
 $agpPanelSrcPath = Join-Path $dir "AntigravityPanel.cs"
+$appProxySrcPath = Join-Path $dir "AppProxy.cs"
+$appProxyPanelSrcPath = Join-Path $dir "AppProxyPanel.cs"
 $manifestPath = Join-Path $dir "app.manifest"
 $payloadDllPath = Join-Path $dir "payload\version.dll"
 
@@ -106,7 +108,9 @@ try {
         /r:System.Windows.Forms.dll `
         "$srcPath" `
         "$agpSrcPath" `
-        "$agpPanelSrcPath"
+        "$agpPanelSrcPath" `
+        "$appProxySrcPath" `
+        "$appProxyPanelSrcPath"
 
     if ($LASTEXITCODE -ne 0) {
         throw "csc.exe failed with exit code $LASTEXITCODE"

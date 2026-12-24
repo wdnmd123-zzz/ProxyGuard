@@ -22,7 +22,7 @@
 - **内核级零漏包兜底（WFP）**：在 Windows 内核 `ALE_AUTH_CONNECT`（IPv4 + IPv6）层常驻受控应用出站规则——仅放行 Loopback 与受控本地代理端口，节点不合规瞬间**零时间窗**丢弃物理网卡直连流量；支持**纯内核断网保留进程**或**内核断网 + 强杀双重兜底**。
 - **免配置直连 Clash 内核**：自动探测并复用 Clash Verge 的 Windows Named Pipe（`\\.\pipe\verge-mihomo-*`），**无需开启外部 HTTP 控制器**即可读取实时节点链路（支持自动回退 TCP 外部控制器）。
 - **Antigravity 补丁全生命周期**：内置 DLL 的 SHA-256 / PE 架构校验、缺失自动补齐、版本更新（旧文件备份保留 3 份）、进程模块加载检测、正常关闭并重启客户端，以及每 10 秒的后台补丁守护。
-- **开箱即用 · 双面板可视化管理与一键更新**：`节点守护` 与 `Antigravity Proxy` 双面板切换，支持受控应用自动识别与自定义路径管理、全订阅节点左右穿梭框、屏幕置顶拦截提醒卡片、异步分级日志查看器、代理连通性测试与本机代理扫描，以及内置 GitHub Releases 检查更新与 SHA-256 校验一键原地升级。
+- **开箱即用 · 四面板可视化管理与一键更新**：`节点守护`、`Antigravity Proxy`、`Codex Proxy`、`Claude Proxy` 四面板切换，支持受控应用自动识别与自定义路径管理、全订阅节点左右穿梭框、屏幕置顶拦截提醒卡片、异步分级日志查看器、代理连通性测试与本机代理扫描，以及内置 GitHub Releases 检查更新与 SHA-256 校验一键原地升级。
 
 ---
 
@@ -321,6 +321,8 @@ Select-String -Path .\wfp_filters.xml -Pattern "ProxyGuard WFP Kill Switch"
 | [`ProxyGuard.cs`](ProxyGuard.cs) | 主源码（WFP 内核 Kill Switch、三层应用路径与 MSIX 包解析器、Mihomo Keep-Alive IPC 客户端、全订阅解析器、Win32 毫秒级进程守护、置顶拦截弹窗、异步日志与查看器、GitHub 在线检测与 SHA-256 一键自更新、Task Scheduler COM 自启管理、系统托盘与双面板控制面板 UI） |
 | [`AntigravityProxy.cs`](AntigravityProxy.cs) | Antigravity Proxy 后端（JSONC 无损解析/序列化、PE 架构与 SHA-256 校验、补丁部署/更新/重启、代理探测、本机代理扫描、后台补丁守护） |
 | [`AntigravityPanel.cs`](AntigravityPanel.cs) | `Antigravity Proxy` 面板 UI（客户端与补丁管理、代理连接编辑、本机代理扫描） |
+| [`AppProxy.cs`](AppProxy.cs) | `Codex Proxy` / `Claude Proxy` 后端（进程命令行探测、桌面端/CLI 自动检测、UTF-16 `.vbs` 启动器与快捷方式、无损同步 `~/.claude/settings.json` 与 `codex.cmd`/`codex.ps1`、后台守护提醒） |
+| [`AppProxyPanel.cs`](AppProxyPanel.cs) | `Codex Proxy` / `Claude Proxy` 通用面板 UI（启动/重启管理、快捷方式生成、CLI 同步、代理连接与本机扫描） |
 | [`payload/version.dll`](payload/version.dll) | 内嵌到 EXE 的 Antigravity 代理补丁（构建时通过 `/resource:` 打包，SHA-256 与插件原始文件一致） |
 | [`build.ps1`](build.ps1) | 校验 payload、生成盾牌图标 `ProxyGuard.ico` 并调用 `csc.exe` 编译 `ProxyGuard.exe` 的构建脚本 |
 | [`app.manifest`](app.manifest) | Windows 应用程序清单（`highestAvailable` 权限与 Per-Monitor V2 DPI 感知） |
